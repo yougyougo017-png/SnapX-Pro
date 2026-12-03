@@ -47,6 +47,7 @@ export function openPreview(ctx, capture, options = {}) {
           <div class="preview-strip">
             <button class="preview-strip-btn ${capture.favorite ? 'active' : ''}" data-preview-favorite type="button">${icon(capture.favorite ? 'starFill' : 'star', 14)} <span>${capture.favorite ? 'Favorited' : 'Favorite'}</span></button>
             <button class="preview-strip-btn" data-preview-copy type="button">${icon('copy', 14)} Copy</button>
+            <button class="preview-strip-btn" data-preview-pin type="button">${icon('pin', 14)} Pin</button>
             <button class="preview-strip-btn" data-preview-edit type="button">${icon('editor', 14)} Edit</button>
             <button class="preview-strip-btn" data-preview-share type="button">${icon('share', 14)} Share</button>
             <span class="preview-strip-spacer"></span>
@@ -120,6 +121,33 @@ export function openPreview(ctx, capture, options = {}) {
       toast('Image copied to clipboard', { type: 'success' });
     } catch (error) {
       toast(error.message || 'Could not copy image', { type: 'error' });
+    } finally {
+      setBusy(button, false);
+    }
+  });
+
+  modal.modal.querySelector('[data-preview-pin]')?.addEventListener('click', async (event) => {
+    const button = event.currentTarget;
+    if (!window.snapx?.pin) {
+      toast('Pinning is unavailable in this build', { type: 'error' });
+      return;
+    }
+    setBusy(button, true, 'Pinning…');
+    try {
+      const result = await window.snapx.pin.create({
+        source: capture.url || capture.src,
+        width: capture.width,
+        height: capture.height,
+        title: capture.title
+      });
+      if (result?.ok) {
+        toast('Capture pinned to screen', {
+          type: 'success',
+          detail: 'Drag it anywhere. Hover for copy, save, and close.'
+        });
+      }
+    } catch (error) {
+      toast(error.message || 'Could not pin capture', { type: 'error' });
     } finally {
       setBusy(button, false);
     }

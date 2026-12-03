@@ -31,6 +31,9 @@ contextBridge.exposeInMainWorld('snapx', {
     isMaximized: () => ipcRenderer.invoke('window:is-maximized'),
     onMaximized: (callback) => on('window:maximized', callback)
   },
+  pin: {
+    create: (payload) => ipcRenderer.invoke('pin:create', payload)
+  },
   capture: {
     displays: () => ipcRenderer.invoke('display:list'),
     sources: (types) => ipcRenderer.invoke('capture:sources', types),

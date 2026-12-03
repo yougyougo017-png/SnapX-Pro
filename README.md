@@ -21,6 +21,7 @@ Snipping Tool gets the rectangle. SnapX Pro gets the whole workflow: capture, an
 - **Edit like a pro** — crop, pen, arrows, shapes, highlights, text, blur, pixelate, magnifier, color picker, layers, undo history, watermarks, and 25%–5000% zoom.
 - **AI when you want it** — on-device color extraction, 2× upscaling, and QR scanning work with no key. Connect an OpenAI key for OCR, summaries, code detection, sensitive-region detection, and removal planning.
 - **A library, not a folder** — instant search, favorites, tags, smart collections, timeline views, previews, drag-and-drop import, and local storage in your Pictures folder.
+- **Pin to screen** — float any capture above other apps, drag it anywhere, then copy, save, or close it from the hover toolbar.
 - **Share without friction** — clipboard, drag-and-drop, Discord webhooks, Imgur uploads, Google Drive handoff, and instant links.
 - **Make it yours** — 11 signature themes, 3 community themes, corner radius, density, motion, acrylic, and a floating capture toolbar.
 - **Stay current** — built-in GitHub Releases updates with background checks, download progress, and one-click restart on installed Windows builds.
@@ -91,6 +92,10 @@ API keys are stored with Electron `safeStorage` and never exposed to the rendere
 - Local vault count and storage meter
 
 Sample captures ship with the app so the gallery never looks empty. Every sample card and preview is labeled **Sample capture**.
+
+## Pin to screen
+
+Open any capture and press **Pin** to float it above other windows. Drag from anywhere on the image; hover for **Copy**, **Save**, and **Close** (or press `Esc`). Pinned samples keep their sample badge and disable copy/save.
 
 ## Sharing
 
@@ -170,17 +175,21 @@ The renderer is sandboxed with `contextIsolation`, no Node integration, a strict
 electron/
   main.js          Main process, windows, IPC, capture, gallery, AI, sharing, tray
   preload.js       Narrow renderer bridge
+  pin-preload.js   Bridge for floating pinned captures
   overlay.html/js  Full-screen capture overlay with crosshair, magnifier, lasso
   toolbar.html/js  Floating always-on-top capture bar
 src/
   index.html       App shell, CSP, titlebar, sidebar, overlays
+  pin.html         Floating pinned capture window
   styles.css       Design system, themes, layouts, responsive rules
+  pin.css          Pinned capture styling
   js/
     app.js         Boot, routing, command palette, activity, drag/drop
     state.js       Normalized settings and capture state
     capture.js     Capture flows and result modals
     recorder.js    WebM and GIF recording
     preview.js     Gallery preview modal
+    pin.js         Pinned capture controls
     editor.js      Canvas editor
     themes.js      11 signature + 3 community themes
     data.js        Modes, tools, sample captures, demo AI results

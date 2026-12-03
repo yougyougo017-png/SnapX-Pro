@@ -546,7 +546,7 @@ function paintUpdateCard(card, update) {
     detailText = 'Contacting GitHub Releases.';
   } else if (displayStatus === 'available') {
     titleText = `Version ${update.version || 'new'} is available`;
-    detailText = update.releaseName || 'Download it now. Your current install stays untouched until you restart.';
+    detailText = 'Download it now. Your current install stays untouched until you restart.';
   } else if (displayStatus === 'downloading') {
     titleText = `Downloading ${update.version || 'update'}`;
     detailText = `${formatBytes(update.transferred)} of ${formatBytes(update.total)} · ${formatBytes(update.bytesPerSecond)}/s`;

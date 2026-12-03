@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' snapx: data:; style-src 'self'; script-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pinned capture · SnapX Pro</title>
+  <link rel="stylesheet" href="pin.css">
+</head>
+<body>
+  <div class="pin-shell" id="pinShell">
+    <img class="pin-image" id="pinImage" alt="" draggable="false">
+    <div class="pin-toolbar" id="pinToolbar">
+      <button class="pin-action" id="pinCopy" type="button" title="Copy image (Ctrl+C)"></button>
+      <button class="pin-action" id="pinSave" type="button" title="Save as (Ctrl+S)"></button>
+      <button class="pin-action pin-close" id="pinClose" type="button" title="Close (Esc)"></button>
+    </div>
+    <span class="pin-badge" id="pinBadge">SnapX Pro · pinned</span>
+    <span class="pin-status" id="pinStatus" role="status" aria-live="polite"></span>
+  </div>
+  <script type="module" src="js/pin.js"></script>
+</body>
+</html>

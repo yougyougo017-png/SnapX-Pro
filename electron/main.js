@@ -68,6 +68,8 @@ let overlayWindow = null;
 let toolbarWindow = null;
 let tray = null;
 let quitting = false;
+const pinWindows = new Map();
+let pinCascade = 0;
 
 let galleryDir = '';
 let recordingsDir = '';
@@ -387,7 +389,8 @@ function setupAutoUpdater() {
       releaseName: info.releaseName || null,
       releaseDate: info.releaseDate || null,
       progress: 0,
-      message: null
+      message: null,
+      lastChecked: new Date().toISOString()
     });
     notifyUpdate('SnapX Pro update available', `Version ${info.version || 'new'} is ready to download.`);
   });
@@ -609,6 +612,111 @@ function createMainWindow() {
   });
 
   if (settings.floatingToolbar) createToolbarWindow(true);
+}
+
+function resolvePinSource(source) {
+  let url;
+  try {
+    url = new URL(String(source || ''));
+  } catch {
+    return null;
+  }
+  if (url.protocol !== 'snapx:') return null;
+  const name = decodeURIComponent(url.pathname.replace(/^\//, ''));
+  if (!name) return null;
+
+  if (url.host === 'capture') {
+    const base = path.resolve(galleryDir);
+    const target = path.resolve(base, name);
+    if (path.dirname(target) !== base || !fs.existsSync(target)) return null;
+    return {
+      sourceUrl: `snapx://capture/${encodeURIComponent(name)}`,
+      filePath: target,
+      kind: 'capture'
+    };
+  }
+
+  if (url.host === 'sample') {
+    const base = path.resolve(path.join(__dirname, '..', 'src', 'assets', 'samples'));
+    const target = path.resolve(base, name);
+    if (!target.startsWith(`${base}${path.sep}`) || !fs.existsSync(target)) return null;
+    return {
+      sourceUrl: `snapx://sample/${encodeURIComponent(name)}`,
+      filePath: target,
+      kind: 'sample'
+    };
+  }
+
+  return null;
+}
+
+function createPinWindow({ sourceUrl, filePath, kind, title, width, height }) {
+  const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+  const work = display.workArea;
+  const padding = 12;
+  const maxWidth = Math.max(180, Math.round(work.width * 0.82) - padding * 2);
+  const maxHeight = Math.max(140, Math.round(work.height * 0.82) - padding * 2);
+  const scale = Math.min(1, maxWidth / width, maxHeight / height);
+  const imageWidth = Math.max(80, Math.round(width * scale));
+  const imageHeight = Math.max(60, Math.round(height * scale));
+  const windowWidth = imageWidth + padding * 2;
+  const windowHeight = imageHeight + padding * 2;
+  const cascade = (pinCascade++ % 6) * 26;
+  const x = Math.round(work.x + (work.width - windowWidth) / 2 + cascade);
+  const y = Math.round(work.y + (work.height - windowHeight) / 2 + cascade);
+
+  const win = new BrowserWindow({
+    x,
+    y,
+    width: windowWidth,
+    height: windowHeight,
+    show: false,
+    frame: false,
+    transparent: true,
+    backgroundColor: '#00000000',
+    resizable: false,
+    movable: true,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    hasShadow: false,
+    roundedCorners: true,
+    title: `${title} · SnapX Pro`,
+    webPreferences: {
+      preload: path.join(__dirname, 'pin-preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+      spellcheck: false
+    }
+  });
+
+  const webContentsId = win.webContents.id;
+  pinWindows.set(webContentsId, { win, filePath, kind, title });
+  win.setMenuBarVisibility(false);
+  win.setAlwaysOnTop(true, 'floating');
+  win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  win.loadFile(path.join(__dirname, '..', 'src', 'pin.html'), {
+    query: {
+      src: sourceUrl,
+      kind,
+      title
+    }
+  });
+  win.once('ready-to-show', () => {
+    win.showInactive();
+    win.setAlwaysOnTop(true, 'floating');
+  });
+  win.on('closed', () => {
+    pinWindows.delete(webContentsId);
+  });
+  return win;
+}
+
+function pinForSender(sender) {
+  return pinWindows.get(sender.id) || null;
 }
 
 function createOverlayWindow(display, shot, mode) {
@@ -1365,6 +1473,47 @@ function setupIpc() {
   });
   ipcMain.handle('window:close', () => mainWindow?.close());
   ipcMain.handle('window:is-maximized', () => Boolean(mainWindow?.isMaximized()));
+
+  ipcMain.handle('pin:create', (_event, payload = {}) => {
+    const resolved = resolvePinSource(payload.source);
+    if (!resolved) throw new Error('That capture cannot be pinned.');
+    const title = String(payload.title || 'Pinned capture').replace(/\s+/g, ' ').trim().slice(0, 120) || 'Pinned capture';
+    const width = Math.max(40, Math.min(20000, Math.round(Number(payload.width) || 800)));
+    const height = Math.max(40, Math.min(20000, Math.round(Number(payload.height) || 600)));
+    const win = createPinWindow({ ...resolved, title, width, height });
+    return { ok: true, id: win.webContents.id };
+  });
+
+  ipcMain.handle('pin:close', (event) => {
+    const pin = pinForSender(event.sender);
+    if (!pin) return false;
+    pin.win.close();
+    return true;
+  });
+
+  ipcMain.handle('pin:copy', (event) => {
+    const pin = pinForSender(event.sender);
+    if (!pin || pin.kind !== 'capture') return false;
+    const image = nativeImage.createFromPath(pin.filePath);
+    if (image.isEmpty()) return false;
+    clipboard.writeImage(image);
+    return true;
+  });
+
+  ipcMain.handle('pin:save', async (event) => {
+    const pin = pinForSender(event.sender);
+    if (!pin || pin.kind !== 'capture') return false;
+    const ext = (path.extname(pin.filePath) || '.png').toLowerCase();
+    const safeName = pin.title.replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80) || 'SnapX capture';
+    const result = await dialog.showSaveDialog(pin.win, {
+      title: 'Save pinned capture',
+      defaultPath: path.join(app.getPath('pictures'), `${safeName}${ext}`),
+      filters: [{ name: 'Image', extensions: [ext.replace(/^\./, '') || 'png'] }]
+    });
+    if (result.canceled || !result.filePath) return false;
+    await fsp.copyFile(pin.filePath, result.filePath);
+    return result.filePath;
+  });
 
   ipcMain.handle('display:list', () => displayList());
 
