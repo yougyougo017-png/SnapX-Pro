@@ -67,6 +67,8 @@ if (!gotLock) {
 let mainWindow = null;
 let overlayWindow = null;
 let toolbarWindow = null;
+let scrollWindow = null;
+let scrollSession = null;
 let tray = null;
 let quitting = false;
 const pinWindows = new Map();
@@ -1608,6 +1610,122 @@ function toggleFloatingToolbar(force) {
   return shouldShow;
 }
 
+function closeScrollWindow(restoreMain = true) {
+  const hadSession = Boolean(scrollSession);
+  scrollSession = null;
+  if (scrollWindow && !scrollWindow.isDestroyed()) {
+    const win = scrollWindow;
+    scrollWindow = null;
+    win.close();
+  }
+  scrollWindow = null;
+  if (restoreMain && hadSession) showMainWindow();
+}
+
+function createScrollWindow() {
+  if (scrollWindow && !scrollWindow.isDestroyed()) return scrollWindow;
+  const primary = screen.getPrimaryDisplay();
+  const width = 392;
+  const height = 248;
+  scrollWindow = new BrowserWindow({
+    width,
+    height,
+    x: Math.round(primary.bounds.x + primary.bounds.width - width - 28),
+    y: Math.round(primary.bounds.y + primary.bounds.height - height - 64),
+    show: false,
+    frame: false,
+    transparent: true,
+    backgroundColor: '#00000000',
+    resizable: false,
+    movable: true,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    hasShadow: false,
+    title: 'SnapX Scrolling Capture',
+    webPreferences: {
+      preload: path.join(__dirname, 'scroll-preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false
+    }
+  });
+  scrollWindow.setAlwaysOnTop(true, 'floating');
+  scrollWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  scrollWindow.loadFile(path.join(__dirname, 'scroll.html'));
+  scrollWindow.once('ready-to-show', () => {
+    if (!scrollWindow || scrollWindow.isDestroyed()) return;
+    scrollWindow.showInactive();
+    scrollWindow.setAlwaysOnTop(true, 'floating');
+    scrollWindow.webContents.send('scroll:init', {
+      sourceName: scrollSession?.sourceName || 'Selected window',
+      sourceId: scrollSession?.sourceId || null,
+      frameLimit: scrollSession?.frameLimit || 30,
+      maxHeight: scrollSession?.maxHeight || 20000
+    });
+  });
+  const win = scrollWindow;
+  win.on('closed', () => {
+    if (scrollWindow !== win) return;
+    const wasActive = Boolean(scrollSession);
+    scrollWindow = null;
+    scrollSession = null;
+    if (wasActive) showMainWindow();
+  });
+  return scrollWindow;
+}
+
+function startScrollSession(payload = {}) {
+  const sourceId = String(payload.sourceId || '');
+  if (!sourceId) throw new Error('Choose a window to scroll-capture first.');
+  closeScrollWindow(false);
+  scrollSession = {
+    sourceId,
+    sourceName: String(payload.sourceName || 'Window').slice(0, 120),
+    startedAt: Date.now(),
+    frames: 0,
+    frameLimit: 30,
+    maxHeight: 20000
+  };
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.hide();
+  }
+  createScrollWindow();
+  return { sourceName: scrollSession.sourceName };
+}
+
+async function captureScrollFrame() {
+  if (!scrollSession) throw new Error('The scrolling session is no longer active.');
+  const shot = await captureSource(scrollSession.sourceId, false);
+  scrollSession.frames += 1;
+  return shot;
+}
+
+async function saveScrollCapture(payload = {}) {
+  if (!scrollSession) throw new Error('The scrolling session is no longer active.');
+  const parsed = parseDataUrl(payload.dataUrl);
+  if (parsed.mime !== 'image/png') throw new Error('Stitched scrolling captures must be PNG images.');
+  const width = Math.max(1, Math.round(Number(payload.width) || 0));
+  const height = Math.max(1, Math.round(Number(payload.height) || 0));
+  const title = String(payload.title || `${scrollSession.sourceName} — scrolling capture`).slice(0, 120);
+  const item = await addGalleryItem({
+    dataUrl: payload.dataUrl,
+    title,
+    width,
+    height,
+    source: 'scrolling',
+    tags: ['scrolling', 'long capture', 'stitched']
+  });
+  const session = { ...scrollSession };
+  closeScrollWindow(true);
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('scroll:completed', { item, frames: session.frames, session });
+  }
+  return item;
+}
+
 function createTray() {
   const iconPath = path.join(__dirname, '..', 'src', 'assets', 'app-icon.png');
   if (!fs.existsSync(iconPath)) return;
@@ -1995,6 +2113,13 @@ function setupIpc() {
   });
 
   ipcMain.handle('toolbar:set-visible', (_event, visible) => toggleFloatingToolbar(Boolean(visible)));
+  ipcMain.handle('scroll:start', (_event, payload) => startScrollSession(payload));
+  ipcMain.handle('scroll:frame', () => captureScrollFrame());
+  ipcMain.handle('scroll:save', (_event, payload) => saveScrollCapture(payload));
+  ipcMain.handle('scroll:cancel', () => {
+    closeScrollWindow(true);
+    return true;
+  });
   ipcMain.handle('screen:permission', () => {
     if (!isMac) return 'granted';
     return systemPreferences.getMediaAccessStatus('screen');

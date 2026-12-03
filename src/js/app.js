@@ -279,6 +279,17 @@ async function bindMainEvents() {
       else runCaptureMode(action);
     }
   });
+  window.snapx?.events.onScrollCompleted?.((payload = {}) => {
+    const item = payload.item;
+    if (!item) return;
+    toast('Scrolling capture stitched', {
+      type: 'success',
+      detail: `${item.width} × ${item.height} · ${Number(payload.frames || 0)} frames`
+    });
+    refreshGallery({ silent: true })
+      .then(() => openPreview(item))
+      .catch(() => {});
+  });
   window.snapx?.events.onNavigate?.((page) => {
     if (typeof page === 'string' && page.startsWith('settings:')) {
       navigate('settings', { section: page.slice('settings:'.length) });

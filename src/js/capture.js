@@ -214,22 +214,17 @@ export async function captureScrolling(ctx) {
   if (!(await ensureScreenPermission(ctx))) return;
   const source = await pickWindowSource(ctx, {
     title: 'Scrolling capture',
-    subtitle: 'Choose the window with the long page. SnapX will capture it as a scrolling screenshot and tag it for you.'
+    subtitle: 'Choose the window with the long page. SnapX steps aside so you can scroll while it captures overlapping frames.'
   });
   if (!source) return;
-  ctx.setBusy?.(true);
   try {
-    const shot = await window.snapx.capture.source(source.id, { hideApp: true });
-    await handleShot(ctx, shot, {
-      source: 'scrolling',
-      title: source.name || 'Scrolling capture',
-      tags: ['scrolling', 'long capture'],
-      note: 'Scrolling capture is in beta. SnapX saved the visible frame of this window.'
+    await window.snapx.scroll.start({ sourceId: source.id, sourceName: source.name || 'Selected window' });
+    toast('Scrolling capture ready', {
+      type: 'info',
+      detail: 'Scroll the window, then choose Finish & stitch in the floating controller.'
     });
   } catch (error) {
-    toast(error.message || 'Scrolling capture failed', { type: 'error' });
-  } finally {
-    ctx.setBusy?.(false);
+    toast(error.message || 'Could not start scrolling capture', { type: 'error' });
   }
 }
 

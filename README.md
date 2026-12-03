@@ -11,6 +11,8 @@
   Built with Electron, vanilla ES modules, and a glass-and-gold interface that feels at home next to Discord, Windows 11, and macOS.
 </p>
 
+<p align="center"><b>New in 1.2.0</b> — real scrolling-capture stitching, pause/resume recording, quality presets, and optional microphone audio.</p>
+
 ---
 
 ## Why SnapX Pro
@@ -48,11 +50,33 @@ Snipping Tool gets the rectangle. SnapX Pro gets the whole workflow: capture, an
 | Window | `Ctrl/Cmd + Shift + 3` | Pick any open window from a live thumbnail grid. SnapX hides itself first for a clean shot. |
 | Floating toolbar | `Ctrl/Cmd + Shift + 4` | A tiny always-on-top capture bar for region, window, display, record, and GIF. |
 | All displays | — | Captures every connected monitor at full resolution. |
-| Scrolling | — | Beta: saves the visible frame of the selected window and tags it for stitching. |
+| Scrolling | — | Pick a window, scroll it while the floating controller captures overlapping frames, then stitch one tall PNG. |
 | Freeform lasso | — | Draw around any shape and capture only what is inside. |
 | Delayed | — | 1, 3, 5, or 10 second countdown with a cancelable ring. |
-| Video | — | Local WebM recording with 30/60/120 fps options, saved to your Videos folder. |
-| GIF | — | Animated GIF recording saved straight into the library. |
+| Video | — | Local WebM recording with 24/30/60 fps, quality presets, pause/resume, and optional microphone audio. |
+| GIF | — | Animated GIF with 10/12/15 fps and small/medium/large presets, saved straight into the library. |
+
+## Scrolling capture
+
+Choose **Scrolling** in Capture Studio or search the command palette, then pick the window with the long page. SnapX hides its main window and opens a small always-on-top controller. Scroll the target window normally:
+
+- **Auto** grabs a frame every 1.4 seconds; turn it off to capture frames manually with **Grab frame**
+- Row-level overlap detection matches each frame against the previous one, so repeated layouts, sticky headers, and browser chrome do not confuse the stitch
+- **Finish & stitch** writes one tall PNG to the library with `scrolling`, `long capture`, and `stitched` tags
+- Backward or duplicate scrolls are skipped instead of being appended
+- The controller stops at 30 frames or 20,000 px and warns before either limit
+- Stitched captures open in the preview automatically when they finish
+
+## Recording studio
+
+The recorder captures a display locally as WebM or GIF:
+
+- **Pause/resume** with the on-screen button or `P`; the timer and saved duration only count active time
+- **Video quality**: High (12 Mbps), Balanced (7 Mbps), or Compact (3.5 Mbps)
+- **Frame rate**: 24, 30, or 60 fps for video; 10, 12, or 15 fps for GIF
+- **GIF size and palette**: Large 1080 px / 256 colors, Medium 760 px / 128 colors, Small 480 px / 64 colors
+- **Optional microphone** mixed into video recordings; the preference is remembered between sessions
+- Recordings are written directly to `Videos/SnapX Pro`; GIFs are saved into the library
 
 ## Pro tools
 
@@ -201,7 +225,10 @@ electron/
   preload.js       Narrow renderer bridge
   pin-preload.js   Bridge for floating pinned captures
   overlay.html/js  Full-screen capture overlay with crosshair, magnifier, lasso
+  overlay.js       Ruler, picker, and overlay behavior
   toolbar.html/js  Floating always-on-top capture bar
+  scroll.html/js   Scrolling-capture controller and stitcher
+  scroll-preload.js Bridge for the scrolling controller
 src/
   index.html       App shell, CSP, titlebar, sidebar, overlays
   pin.html         Floating pinned capture window
@@ -240,7 +267,6 @@ macOS builds are unsigned by default. For distribution, add an Apple Developer I
 
 ## Roadmap
 
-- True scrolling capture stitching
 - Direct Google Drive OAuth upload
 - Encrypted cloud sync across devices
 - Generative object removal

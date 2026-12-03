@@ -16,7 +16,7 @@ const MODE_COPY = {
   window: 'Pick any open window for a clean, shadowless capture.',
   full: 'Capture the entire display at native resolution.',
   multi: 'Grab every connected monitor in one action.',
-  scroll: 'Long pages and apps. Beta in this build.',
+  scroll: 'Stitch a long page into one tall PNG. A floating controller captures the frames.',
   lasso: 'Draw a freeform shape around anything you want.',
   video: 'Record a display as a high-quality WebM video.',
   gif: 'Create a tiny, perfect looping GIF.'

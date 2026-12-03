@@ -1682,6 +1682,56 @@ html[data-acrylic='false'] .card {
 .recorder-summary span { color: var(--muted); }
 .recorder-summary b { font-weight: 600; color: var(--text-soft); }
 .recorder-actions { display: flex; flex-direction: column; gap: 7px; margin-top: auto; }
+.recorder-form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.recorder-toggle {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--stroke);
+  background: var(--surface-soft);
+  text-align: left;
+  color: var(--text-soft);
+  transition: .16s;
+}
+.recorder-toggle:hover { border-color: color-mix(in srgb, var(--accent) 26%, var(--stroke)); }
+.recorder-toggle.disabled { opacity: .5; pointer-events: none; }
+.recorder-toggle-icon {
+  width: 30px;
+  height: 30px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+  color: var(--muted-strong);
+  background: var(--surface);
+  border: 1px solid var(--stroke);
+}
+.recorder-toggle.on .recorder-toggle-icon { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 30%, var(--stroke)); background: color-mix(in srgb, var(--accent) 7%, var(--surface)); }
+.recorder-toggle b { display: block; font-size: 9.5px; }
+.recorder-toggle small { display: block; margin-top: 2px; color: var(--muted); font-size: 7.5px; }
+.recorder-toggle .toggle { margin-left: auto; flex: none; }
+.recorder-toggle.on .toggle { background: color-mix(in srgb, var(--accent) 70%, transparent); border-color: color-mix(in srgb, var(--accent) 55%, transparent); box-shadow: 0 0 12px -2px var(--glow); }
+.recorder-toggle.on .toggle::after { transform: translateX(16px); background: #fff; }
+.recorder-stop-row { display: grid; grid-template-columns: 1fr 1.4fr; gap: 7px; }
+.recorder-stop-row .btn { width: 100%; padding: 0 10px; font-size: 10px; }
+.recorder-paused {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  background: rgba(5, 8, 14, .58);
+  backdrop-filter: blur(2px);
+  color: var(--gold-soft);
+  font: 600 11px/1 var(--font);
+  letter-spacing: .2px;
+}
+.recorder-paused[hidden] { display: none; }
+.recorder-live.paused .rec-dot { background: var(--accent); animation: none; }
 .recorder-note { display: flex; align-items: flex-start; gap: 5px; color: var(--muted); font-size: 8px; line-height: 1.5; }
 .recorder-note .icon { width: 11px; height: 11px; flex: none; margin-top: 1px; }
 .segmented.disabled { opacity: .4; pointer-events: none; }

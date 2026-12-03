@@ -43,6 +43,9 @@ contextBridge.exposeInMainWorld('snapx', {
     all: () => ipcRenderer.invoke('capture:all'),
     source: (sourceId, options) => ipcRenderer.invoke('capture:source', sourceId, options)
   },
+  scroll: {
+    start: (payload) => ipcRenderer.invoke('scroll:start', payload)
+  },
   gallery: {
     list: () => ipcRenderer.invoke('gallery:list'),
     add: (payload) => ipcRenderer.invoke('gallery:add', payload),
@@ -103,6 +106,7 @@ contextBridge.exposeInMainWorld('snapx', {
     onShortcutCapture: (callback) => on('shortcut:capture', callback),
     onToolbarAction: (callback) => on('toolbar:action', callback),
     onNavigate: (callback) => on('navigate', callback),
+    onScrollCompleted: (callback) => on('scroll:completed', callback),
     onSettingsChanged: (callback) => on('settings:changed', callback)
   }
 });

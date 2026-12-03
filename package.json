@@ -1,6 +1,6 @@
 {
   "name": "snapx-pro",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "SnapX Pro — Capture everything. Miss nothing.",
   "main": "electron/main.js",
   "author": "SnapX Labs",
