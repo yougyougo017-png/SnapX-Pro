@@ -42,7 +42,7 @@ jobs:
           name: snapx-pro-windows
           path: |
             release/*.exe
-            release/*.yml
+            release/latest.yml
             release/*.blockmap
           if-no-files-found: error
           retention-days: 30
@@ -67,7 +67,7 @@ jobs:
           path: |
             release/*.dmg
             release/*.zip
-            release/*.yml
+            release/latest-mac.yml
             release/*.blockmap
           if-no-files-found: error
           retention-days: 30
@@ -95,11 +95,11 @@ jobs:
           shopt -s nullglob
           files=(
             release/windows/*.exe
-            release/windows/*.yml
+            release/windows/latest.yml
             release/windows/*.blockmap
             release/macos/*.dmg
             release/macos/*.zip
-            release/macos/*.yml
+            release/macos/latest-mac.yml
             release/macos/*.blockmap
           )
           if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
