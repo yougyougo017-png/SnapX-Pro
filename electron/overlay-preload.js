@@ -8,5 +8,6 @@ contextBridge.exposeInMainWorld('snapxOverlay', {
     ipcRenderer.once('overlay:init', listener);
   },
   confirm: (payload) => ipcRenderer.send('overlay:selection', payload),
+  toolResult: (payload) => ipcRenderer.send('overlay:selection', payload),
   cancel: () => ipcRenderer.send('overlay:cancel')
 });

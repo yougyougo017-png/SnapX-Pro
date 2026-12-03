@@ -49,6 +49,14 @@ contextBridge.exposeInMainWorld('snapx', {
     remove: (id) => ipcRenderer.invoke('gallery:remove', id),
     update: (id, patch) => ipcRenderer.invoke('gallery:update', id, patch),
     export: (id) => ipcRenderer.invoke('gallery:export', id),
+    versions: (id) => ipcRenderer.invoke('gallery:versions', id),
+    commitVersion: (id, payload) => ipcRenderer.invoke('gallery:commit-version', id, payload),
+    restoreVersion: (id, versionId) => ipcRenderer.invoke('gallery:restore-version', id, versionId),
+    revealVersion: (id, versionId) => ipcRenderer.invoke('gallery:reveal-version', id, versionId),
+    batchUpdate: (ids, patch) => ipcRenderer.invoke('gallery:batch-update', ids, patch),
+    batchTag: (ids, payload) => ipcRenderer.invoke('gallery:batch-tag', ids, payload),
+    batchRemove: (ids) => ipcRenderer.invoke('gallery:batch-remove', ids),
+    batchExport: (ids) => ipcRenderer.invoke('gallery:batch-export', ids),
     reveal: (id) => ipcRenderer.invoke('gallery:reveal', id),
     clear: () => ipcRenderer.invoke('gallery:clear'),
     stats: () => ipcRenderer.invoke('gallery:stats')
@@ -63,6 +71,10 @@ contextBridge.exposeInMainWorld('snapx', {
   },
   ai: {
     analyze: (payload) => ipcRenderer.invoke('ai:analyze', payload)
+  },
+  tools: {
+    open: (mode) => ipcRenderer.invoke('tools:open', mode),
+    qr: (payload) => ipcRenderer.invoke('qr:generate', payload)
   },
   recordings: {
     setSource: (displayId) => ipcRenderer.invoke('recording:set-source', displayId),

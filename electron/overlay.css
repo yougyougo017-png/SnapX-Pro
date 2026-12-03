@@ -360,3 +360,70 @@ body.dragging #lens { opacity: 0; }
 body.dragging .coords { opacity: 0; }
 body.capturing #shot { filter: brightness(1.12); }
 body.lasso-mode .dims { display: none; }
+
+body.ruler-mode,
+body.picker-mode { cursor: crosshair; }
+body.ruler-mode .actions,
+body.picker-mode .actions { display: none; }
+body.picker-mode #selection { display: none !important; }
+body.ruler-mode #selection {
+  border-style: dashed;
+  background: rgba(255, 215, 0, 0.055);
+  box-shadow: 0 0 0 100vmax rgba(3, 5, 11, 0.58), 0 0 0 1px rgba(255, 215, 0, 0.32), 0 24px 80px -10px rgba(0, 0, 0, 0.7);
+}
+body.ruler-mode .dims { display: block; }
+
+.tool-hud {
+  position: fixed;
+  left: 50%;
+  bottom: 30px;
+  transform: translateX(-50%);
+  z-index: 9;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-height: 58px;
+  padding: 9px 10px 9px 12px;
+  border-radius: 16px;
+  background: linear-gradient(135deg, rgba(11, 16, 28, 0.9), rgba(7, 10, 18, 0.82));
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 28px 80px -20px rgba(0, 0, 0, 0.9), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  backdrop-filter: blur(30px) saturate(1.4);
+  cursor: default;
+  animation: actionsIn 0.32s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+.tool-hud.hidden { display: none; }
+.tool-hud-icon {
+  width: 38px;
+  height: 38px;
+  display: grid;
+  place-items: center;
+  border-radius: 10px;
+  background: linear-gradient(145deg, rgba(255, 215, 0, 0.16), rgba(23, 86, 255, 0.12));
+  border: 1px solid rgba(255, 215, 0, 0.28);
+  color: var(--gold);
+  flex: none;
+}
+.tool-hud-icon svg { width: 19px; height: 19px; }
+.tool-hud-values { min-width: 190px; display: flex; flex-direction: column; gap: 4px; }
+.tool-hud-values b {
+  font: 650 16px/1 var(--display);
+  color: #fff;
+  letter-spacing: 0.2px;
+  white-space: nowrap;
+}
+.tool-hud-values span {
+  font-size: 10.5px;
+  color: #939db3;
+  white-space: nowrap;
+}
+.tool-hud .btn { height: 38px; padding: 0 14px; }
+.picker-swatch {
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  background: #000;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  box-shadow: inset 0 0 0 2px rgba(0, 0, 0, 0.25), 0 8px 22px rgba(0, 0, 0, 0.35);
+  flex: none;
+}

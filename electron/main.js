@@ -25,6 +25,7 @@ const fs = require('node:fs');
 const fsp = fs.promises;
 const crypto = require('node:crypto');
 const { pathToFileURL } = require('node:url');
+const QRCode = require('qrcode');
 
 let autoUpdater = null;
 try {
@@ -1003,6 +1004,272 @@ async function addGalleryItem(payload) {
   return decorateItem(item);
 }
 
+const MAX_CAPTURE_VERSIONS = 20;
+
+function safeFileStem(name, fallback = 'snapx-capture') {
+  return String(name || fallback)
+    .replace(/[\\/:*?"<>|]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 80) || fallback;
+}
+
+async function writeGalleryThumb(source, destination, fromDataUrl = false) {
+  const image = fromDataUrl ? nativeImage.createFromDataURL(source) : nativeImage.createFromPath(source);
+  if (!image || image.isEmpty()) return false;
+  const size = image.getSize();
+  if (!size.width || !size.height) return false;
+  const ratio = Math.min(1, 720 / size.width);
+  const thumb = image.resize({
+    width: Math.max(1, Math.round(size.width * ratio)),
+    height: Math.max(1, Math.round(size.height * ratio)),
+    quality: 'good'
+  });
+  await fsp.writeFile(destination, thumb.toJPEG(82));
+  return true;
+}
+
+function getVersionUrl(version) {
+  return version?.fileName ? `snapx://capture/${encodeURIComponent(version.fileName)}` : '';
+}
+
+function getVersionThumbUrl(version) {
+  return version?.thumbName
+    ? `snapx://capture/${encodeURIComponent(version.thumbName)}`
+    : getVersionUrl(version);
+}
+
+function decorateVersion(version) {
+  return {
+    ...version,
+    url: getVersionUrl(version),
+    thumbnailUrl: getVersionThumbUrl(version)
+  };
+}
+
+async function trimCaptureVersions(item) {
+  if (!Array.isArray(item.versions)) {
+    item.versions = [];
+    return;
+  }
+  while (item.versions.length > MAX_CAPTURE_VERSIONS) {
+    const removed = item.versions.pop();
+    for (const name of [removed?.fileName, removed?.thumbName]) {
+      if (!name) continue;
+      await fsp.rm(path.join(galleryDir, name), { force: true }).catch(() => {});
+    }
+  }
+}
+
+async function archiveCurrentVersion(item, label = 'Before edit') {
+  const currentPath = path.join(galleryDir, item.fileName);
+  if (!fs.existsSync(currentPath)) return null;
+  const ext = path.extname(item.fileName) || '.png';
+  const stem = path.basename(item.fileName, ext);
+  const token = `${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
+  const fileName = `${stem}-v${token}${ext}`;
+  await fsp.copyFile(currentPath, path.join(galleryDir, fileName));
+
+  let thumbName = null;
+  if (item.thumbName && fs.existsSync(path.join(galleryDir, item.thumbName))) {
+    thumbName = `${stem}-v${token}-thumb.jpg`;
+    await fsp.copyFile(path.join(galleryDir, item.thumbName), path.join(galleryDir, thumbName)).catch(() => { thumbName = null; });
+  }
+  if (!thumbName && ext !== '.gif') {
+    thumbName = `${stem}-v${token}-thumb.jpg`;
+    const made = await writeGalleryThumb(path.join(galleryDir, fileName), path.join(galleryDir, thumbName)).catch(() => false);
+    if (!made) thumbName = null;
+  }
+
+  const version = {
+    id: crypto.randomUUID(),
+    fileName,
+    thumbName,
+    label: String(label || 'Before edit').slice(0, 80),
+    title: item.title,
+    source: item.source,
+    width: Number(item.width) || 0,
+    height: Number(item.height) || 0,
+    bytes: fs.statSync(path.join(galleryDir, fileName)).size,
+    tags: Array.isArray(item.tags) ? item.tags.slice(0, 12) : [],
+    createdAt: new Date().toISOString()
+  };
+  if (!Array.isArray(item.versions)) item.versions = [];
+  item.versions.unshift(version);
+  await trimCaptureVersions(item);
+  return version;
+}
+
+async function commitGalleryVersion(id, payload = {}) {
+  const item = gallery.items.find((entry) => entry.id === id);
+  if (!item) throw new Error('Capture not found.');
+  const parsed = parseDataUrl(payload.dataUrl);
+  if (!['image/png', 'image/jpeg', 'image/webp'].includes(parsed.mime)) {
+    throw new Error('Versions can only be saved as PNG, JPEG, or WebP.');
+  }
+
+  const archived = await archiveCurrentVersion(item, payload.label || 'Before update');
+  const stamp = Date.now();
+  const base = `snapx-${new Date(stamp).toISOString().replace(/[-:T]/g, '').slice(0, 14)}-${id.slice(0, 6)}`;
+  const fileName = `${base}.${parsed.ext}`;
+  await fsp.writeFile(path.join(galleryDir, fileName), parsed.buffer);
+
+  let thumbName = null;
+  if (parsed.mime !== 'image/gif') {
+    thumbName = `${base}-thumb.jpg`;
+    const made = await writeGalleryThumb(payload.dataUrl, path.join(galleryDir, thumbName), true).catch(() => false);
+    if (!made) thumbName = null;
+  }
+
+  const oldFiles = [item.fileName, item.thumbName].filter(Boolean);
+  item.fileName = fileName;
+  item.thumbName = thumbName;
+  item.bytes = parsed.buffer.length;
+  item.mime = parsed.mime;
+  item.kind = parsed.ext === 'gif' ? 'gif' : 'image';
+  item.width = Math.max(0, Math.round(Number(payload.width) || 0));
+  item.height = Math.max(0, Math.round(Number(payload.height) || 0));
+  if (typeof payload.title === 'string' && payload.title.trim()) item.title = payload.title.trim().slice(0, 120);
+  if (Array.isArray(payload.tags)) item.tags = payload.tags.slice(0, 12).map((tag) => String(tag).slice(0, 32));
+  item.updatedAt = new Date().toISOString();
+  for (const name of oldFiles) {
+    await fsp.rm(path.join(galleryDir, name), { force: true }).catch(() => {});
+  }
+  await writeJson(galleryFile, gallery);
+  return { item: decorateItem(item), archived: archived ? decorateVersion(archived) : null };
+}
+
+async function restoreGalleryVersion(id, versionId) {
+  const item = gallery.items.find((entry) => entry.id === id);
+  if (!item) throw new Error('Capture not found.');
+  const version = (item.versions || []).find((entry) => entry.id === versionId);
+  if (!version) throw new Error('That version is no longer available.');
+  const versionPath = path.join(galleryDir, version.fileName);
+  if (!fs.existsSync(versionPath)) throw new Error('That version file is missing.');
+
+  const ext = path.extname(version.fileName) || '.png';
+  const stamp = Date.now();
+  const base = `snapx-${new Date(stamp).toISOString().replace(/[-:T]/g, '').slice(0, 14)}-${id.slice(0, 6)}`;
+  const fileName = `${base}${ext}`;
+  await fsp.copyFile(versionPath, path.join(galleryDir, fileName));
+
+  let thumbName = null;
+  if (version.thumbName && fs.existsSync(path.join(galleryDir, version.thumbName))) {
+    thumbName = `${base}-thumb.jpg`;
+    await fsp.copyFile(path.join(galleryDir, version.thumbName), path.join(galleryDir, thumbName)).catch(() => { thumbName = null; });
+  }
+  if (!thumbName && ext !== '.gif') {
+    thumbName = `${base}-thumb.jpg`;
+    const made = await writeGalleryThumb(path.join(galleryDir, fileName), path.join(galleryDir, thumbName)).catch(() => false);
+    if (!made) thumbName = null;
+  }
+
+  await archiveCurrentVersion(item, 'Before restore');
+  const oldFiles = [item.fileName, item.thumbName].filter(Boolean);
+  item.fileName = fileName;
+  item.thumbName = thumbName;
+  item.bytes = fs.statSync(path.join(galleryDir, fileName)).size;
+  item.mime = ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg' : ext === '.webp' ? 'image/webp' : ext === '.gif' ? 'image/gif' : 'image/png';
+  item.kind = ext === '.gif' ? 'gif' : 'image';
+  item.width = Number(version.width) || item.width;
+  item.height = Number(version.height) || item.height;
+  if (version.title) item.title = String(version.title).slice(0, 120);
+  if (Array.isArray(version.tags)) item.tags = version.tags.slice(0, 12);
+  item.updatedAt = new Date().toISOString();
+  for (const name of oldFiles) {
+    await fsp.rm(path.join(galleryDir, name), { force: true }).catch(() => {});
+  }
+  await trimCaptureVersions(item);
+  await writeJson(galleryFile, gallery);
+  return decorateItem(item);
+}
+
+async function updateGalleryItems(ids, patch = {}) {
+  const wanted = new Set((Array.isArray(ids) ? ids : []).map(String));
+  if (!wanted.size) return [];
+  const updated = [];
+  for (const item of gallery.items) {
+    if (!wanted.has(item.id)) continue;
+    if (typeof patch.favorite === 'boolean') item.favorite = patch.favorite;
+    if (Array.isArray(patch.tags)) item.tags = patch.tags.slice(0, 12).map((tag) => String(tag).slice(0, 32));
+    item.updatedAt = new Date().toISOString();
+    updated.push(decorateItem(item));
+  }
+  if (updated.length) await writeJson(galleryFile, gallery);
+  return updated;
+}
+
+async function tagGalleryItems(ids, payload = {}) {
+  const wanted = new Set((Array.isArray(ids) ? ids : []).map(String));
+  const add = (Array.isArray(payload.add) ? payload.add : []).map((tag) => String(tag).trim().toLowerCase()).filter(Boolean).slice(0, 12);
+  const remove = new Set((Array.isArray(payload.remove) ? payload.remove : []).map((tag) => String(tag).trim().toLowerCase()));
+  if (!wanted.size || (!add.length && !remove.size)) return [];
+  const updated = [];
+  for (const item of gallery.items) {
+    if (!wanted.has(item.id)) continue;
+    const existing = Array.isArray(item.tags) ? item.tags : [];
+    item.tags = [...new Set([...existing, ...add])].filter((tag) => !remove.has(tag)).slice(0, 12);
+    item.updatedAt = new Date().toISOString();
+    updated.push(decorateItem(item));
+  }
+  if (updated.length) await writeJson(galleryFile, gallery);
+  return updated;
+}
+
+async function removeGalleryItems(ids) {
+  const wanted = new Set((Array.isArray(ids) ? ids : []).map(String));
+  if (!wanted.size) return 0;
+  const keep = [];
+  const removed = [];
+  for (const item of gallery.items) {
+    if (wanted.has(item.id)) removed.push(item);
+    else keep.push(item);
+  }
+  gallery.items = keep;
+  for (const item of removed) {
+    for (const name of [item.fileName, item.thumbName]) {
+      if (name) await fsp.rm(path.join(galleryDir, name), { force: true }).catch(() => {});
+    }
+    for (const version of item.versions || []) {
+      for (const name of [version.fileName, version.thumbName]) {
+        if (name) await fsp.rm(path.join(galleryDir, name), { force: true }).catch(() => {});
+      }
+    }
+  }
+  if (removed.length) await writeJson(galleryFile, gallery);
+  return removed.length;
+}
+
+async function exportGalleryBatch(ids) {
+  const wanted = new Set((Array.isArray(ids) ? ids : []).map(String));
+  const items = gallery.items.filter((item) => wanted.has(item.id));
+  if (!items.length) return null;
+  const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
+    title: 'Export captures to folder',
+    buttonLabel: 'Export here',
+    properties: ['openDirectory', 'createDirectory']
+  });
+  if (canceled || !filePaths?.[0]) return null;
+  const directory = filePaths[0];
+  const used = new Set();
+  let count = 0;
+  for (const item of items) {
+    const ext = path.extname(item.fileName) || '.png';
+    const stem = safeFileStem(item.title);
+    let name = `${stem}${ext}`;
+    let index = 2;
+    while (used.has(name.toLowerCase())) {
+      name = `${stem} (${index})${ext}`;
+      index += 1;
+    }
+    used.add(name.toLowerCase());
+    await fsp.copyFile(path.join(galleryDir, item.fileName), path.join(directory, name));
+    count += 1;
+  }
+  return { directory, count };
+}
+
+
 async function removeGalleryItem(id) {
   const index = gallery.items.findIndex((item) => item.id === id);
   if (index < 0) return false;
@@ -1012,6 +1279,12 @@ async function removeGalleryItem(id) {
     const target = path.join(galleryDir, name);
     if (path.dirname(target) === galleryDir) {
       await fsp.rm(target, { force: true }).catch(() => {});
+    }
+  }
+  for (const version of item.versions || []) {
+    for (const name of [version.fileName, version.thumbName]) {
+      if (!name) continue;
+      await fsp.rm(path.join(galleryDir, name), { force: true }).catch(() => {});
     }
   }
   await writeJson(galleryFile, gallery);
@@ -1547,6 +1820,54 @@ function setupIpc() {
   ipcMain.handle('gallery:remove', async (_event, id) => removeGalleryItem(id));
   ipcMain.handle('gallery:update', async (_event, id, patch) => updateGalleryItem(id, patch));
   ipcMain.handle('gallery:export', async (_event, id) => exportGalleryItem(id));
+  ipcMain.handle('gallery:versions', (_event, id) => {
+    const item = gallery.items.find((entry) => entry.id === id);
+    if (!item) return [];
+    return (item.versions || [])
+      .filter((version) => version && version.fileName && fs.existsSync(path.join(galleryDir, version.fileName)))
+      .map(decorateVersion);
+  });
+  ipcMain.handle('gallery:commit-version', async (_event, id, payload) => commitGalleryVersion(id, payload));
+  ipcMain.handle('gallery:restore-version', async (_event, id, versionId) => restoreGalleryVersion(id, versionId));
+  ipcMain.handle('gallery:reveal-version', (_event, id, versionId) => {
+    const item = gallery.items.find((entry) => entry.id === id);
+    const version = item?.versions?.find((entry) => entry.id === versionId);
+    if (!version) return false;
+    shell.showItemInFolder(path.join(galleryDir, version.fileName));
+    return true;
+  });
+  ipcMain.handle('gallery:batch-update', async (_event, ids, patch) => updateGalleryItems(ids, patch));
+  ipcMain.handle('gallery:batch-tag', async (_event, ids, payload) => tagGalleryItems(ids, payload));
+  ipcMain.handle('gallery:batch-remove', async (_event, ids) => removeGalleryItems(ids));
+  ipcMain.handle('gallery:batch-export', async (_event, ids) => exportGalleryBatch(ids));
+  ipcMain.handle('tools:open', async (_event, mode) => {
+    if (!['ruler', 'picker'].includes(mode)) throw new Error('Unknown screen tool.');
+    const result = await captureRegion(mode);
+    if (result?.tool === 'picker' && result.color?.hex) {
+      clipboard.writeText(result.color.hex);
+    } else if (result?.tool === 'ruler' && result.summary) {
+      clipboard.writeText(result.summary);
+    }
+    return result;
+  });
+  ipcMain.handle('qr:generate', async (_event, payload = {}) => {
+    const text = String(payload.text || '').trim();
+    if (!text) throw new Error('Enter text or a link to generate a QR code.');
+    if (text.length > 2000) throw new Error('Keep QR content under 2,000 characters.');
+    const normalizeColor = (value, fallback) => (/^#[0-9a-f]{6}$/i.test(String(value || '')) ? String(value) : fallback);
+    const size = Math.min(1200, Math.max(128, Math.round(Number(payload.size) || 560)));
+    const level = ['L', 'M', 'Q', 'H'].includes(payload.level) ? payload.level : 'M';
+    const dataUrl = await QRCode.toDataURL(text, {
+      width: size,
+      margin: Math.min(8, Math.max(0, Math.round(Number(payload.margin) || 2))),
+      errorCorrectionLevel: level,
+      color: {
+        dark: normalizeColor(payload.dark, '#0B0F18'),
+        light: normalizeColor(payload.light, '#FFFFFF')
+      }
+    });
+    return { dataUrl, size, text, level };
+  });
   ipcMain.handle('gallery:reveal', async (_event, id) => {
     const item = gallery.items.find((entry) => entry.id === id);
     if (!item) return false;
@@ -1558,6 +1879,11 @@ function setupIpc() {
     for (const item of gallery.items) {
       for (const name of [item.fileName, item.thumbName]) {
         if (name) await fsp.rm(path.join(galleryDir, name), { force: true }).catch(() => {});
+      }
+      for (const version of item.versions || []) {
+        for (const name of [version.fileName, version.thumbName]) {
+          if (name) await fsp.rm(path.join(galleryDir, name), { force: true }).catch(() => {});
+        }
       }
     }
     gallery = { items: [] };
@@ -1693,6 +2019,10 @@ function setupIpc() {
   ipcMain.handle('update:install', () => installUpdate());
 
   ipcMain.on('overlay:selection', (_event, payload) => {
+    if (payload?.tool) {
+      finishOverlay(payload);
+      return;
+    }
     finishOverlay(payload && payload.dataUrl ? payload : null);
   });
   ipcMain.on('overlay:cancel', () => finishOverlay(null));

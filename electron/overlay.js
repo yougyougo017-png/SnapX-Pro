@@ -16,6 +16,17 @@
   const monitorLabel = $('#monitorLabel');
   const hintText = $('#hintText');
   const toastEl = $('#toast');
+  const rulerHud = $('#rulerHud');
+  const rulerSize = $('#rulerSize');
+  const rulerExtra = $('#rulerExtra');
+  const rulerCopyBtn = $('#rulerCopyBtn');
+  const rulerCloseBtn = $('#rulerCloseBtn');
+  const pickerHud = $('#pickerHud');
+  const pickerSwatch = $('#pickerSwatch');
+  const pickerHex = $('#pickerHex');
+  const pickerFormats = $('#pickerFormats');
+  const pickerCopyBtn = $('#pickerCopyBtn');
+  const pickerCloseBtn = $('#pickerCloseBtn');
 
   const state = {
     mode: 'rect',
@@ -28,10 +39,13 @@
     lassoBounds: null,
     ready: false,
     mouseX: 0,
-    mouseY: 0
+    mouseY: 0,
+    pickerColor: null
   };
 
   let toastTimer = null;
+  let pixelCanvas = null;
+  let pixelContext = null;
 
   function toast(message) {
     toastEl.textContent = message;
@@ -46,6 +60,124 @@
       y: state.imageHeight / Math.max(1, window.innerHeight)
     };
   }
+
+  function isToolMode() {
+    return state.mode === 'ruler' || state.mode === 'picker';
+  }
+
+  function preparePixelCanvas() {
+    if (!shotEl.complete || !shotEl.naturalWidth) return false;
+    pixelCanvas = document.createElement('canvas');
+    pixelCanvas.width = shotEl.naturalWidth;
+    pixelCanvas.height = shotEl.naturalHeight;
+    pixelContext = pixelCanvas.getContext('2d', { willReadFrequently: true });
+    pixelContext.drawImage(shotEl, 0, 0);
+    return true;
+  }
+
+  function colorAt(x, y) {
+    if (!pixelContext) return null;
+    const naturalX = Math.max(0, Math.min(pixelCanvas.width - 1, Math.floor((x / Math.max(1, window.innerWidth)) * pixelCanvas.width)));
+    const naturalY = Math.max(0, Math.min(pixelCanvas.height - 1, Math.floor((y / Math.max(1, window.innerHeight)) * pixelCanvas.height)));
+    let data;
+    try {
+      data = pixelContext.getImageData(naturalX, naturalY, 1, 1).data;
+    } catch {
+      return null;
+    }
+    const r = data[0];
+    const g = data[1];
+    const b = data[2];
+    const hex = `#${[r, g, b].map((channel) => channel.toString(16).padStart(2, '0')).join('').toUpperCase()}`;
+    const max = Math.max(r, g, b) / 255;
+    const min = Math.min(r, g, b) / 255;
+    const delta = max - min;
+    let hue = 0;
+    if (delta) {
+      if (max === r / 255) hue = ((g - b) / 255 / delta) % 6;
+      else if (max === g / 255) hue = (b - r) / 255 / delta + 2;
+      else hue = (r - g) / 255 / delta + 4;
+      hue = Math.round(hue * 60);
+      if (hue < 0) hue += 360;
+    }
+    const lightness = (max + min) / 2;
+    const saturation = delta === 0 ? 0 : delta / (1 - Math.abs(2 * lightness - 1));
+    return {
+      hex,
+      rgb: { r, g, b },
+      hsl: { h: hue, s: Math.round(saturation * 100), l: Math.round(lightness * 100) },
+      point: { x: naturalX, y: naturalY }
+    };
+  }
+
+  function updatePickerReadout(x, y) {
+    if (state.mode !== 'picker') return;
+    const color = colorAt(x, y);
+    if (!color) return;
+    state.pickerColor = color;
+    pickerHud.classList.remove('hidden');
+    pickerSwatch.style.background = color.hex;
+    pickerHex.textContent = color.hex;
+    pickerFormats.textContent = `rgb(${color.rgb.r}, ${color.rgb.g}, ${color.rgb.b}) · hsl(${color.hsl.h}, ${color.hsl.s}%, ${color.hsl.l}%)`;
+  }
+
+  function updateRulerReadout(rect = state.rect) {
+    if (state.mode !== 'ruler') return;
+    if (!rect) {
+      rulerHud.classList.add('hidden');
+      return;
+    }
+    const scale = viewportScale();
+    const width = Math.max(0, Math.round(rect.width * scale.x));
+    const height = Math.max(0, Math.round(rect.height * scale.y));
+    const diagonal = Math.round(Math.hypot(width, height));
+    const area = width * height;
+    rulerHud.classList.remove('hidden');
+    rulerSize.textContent = `${width} × ${height} px`;
+    rulerExtra.textContent = `Diagonal ${diagonal} px · area ${area.toLocaleString()} px²`;
+  }
+
+  function currentRulerResult() {
+    if (!state.rect) return null;
+    const scale = viewportScale();
+    const width = Math.max(0, Math.round(state.rect.width * scale.x));
+    const height = Math.max(0, Math.round(state.rect.height * scale.y));
+    if (width < 1 || height < 1) return null;
+    const diagonal = Math.round(Math.hypot(width, height));
+    return {
+      tool: 'ruler',
+      width,
+      height,
+      diagonal,
+      area: width * height,
+      x: Math.round(state.rect.x * scale.x),
+      y: Math.round(state.rect.y * scale.y),
+      displayWidth: state.imageWidth,
+      displayHeight: state.imageHeight,
+      summary: `${width} × ${height} px · diagonal ${diagonal} px · area ${(width * height).toLocaleString()} px²`
+    };
+  }
+
+  function finalizeRuler() {
+    const result = currentRulerResult();
+    if (!result) {
+      toast('Drag to measure an area first');
+      return;
+    }
+    document.body.classList.add('capturing');
+    window.snapxOverlay.toolResult(result);
+  }
+
+  function finalizePicker() {
+    const color = state.pickerColor || colorAt(state.mouseX, state.mouseY);
+    if (!color) {
+      toast('Move over the desktop to sample a color');
+      return;
+    }
+    document.body.classList.add('capturing');
+    window.snapxOverlay.toolResult({ tool: 'picker', color });
+  }
+
 
   function clamp(value, min, max) {
     return Math.max(min, Math.min(max, value));
@@ -127,6 +259,7 @@
     const h = Math.round(rect.height * scale.y);
     dimsEl.textContent = `${w} × ${h}`;
     dimsEl.classList.toggle('flip', rect.y < 46);
+    if (state.mode === 'ruler') updateRulerReadout(rect);
   }
 
   function resetSelection() {
@@ -137,12 +270,18 @@
     selectionEl.classList.add('hidden');
     lassoLayer.classList.add('hidden');
     shadeEl.classList.remove('off');
-    captureBtn.disabled = true;
+    captureBtn.disabled = state.mode !== 'picker';
     crosshairEl.classList.remove('hidden');
     document.body.classList.remove('dragging');
+    rulerHud.classList.add('hidden');
+    if (state.mode !== 'picker') pickerHud.classList.add('hidden');
     hintText.textContent = state.mode === 'lasso'
       ? 'Draw around any shape to capture it'
-      : 'Drag anywhere to capture a region';
+      : state.mode === 'ruler'
+        ? 'Drag anywhere to measure an area'
+        : state.mode === 'picker'
+          ? 'Move over any pixel, then click to copy its color'
+          : 'Drag anywhere to capture a region';
   }
 
   function beginRect(event) {
@@ -196,6 +335,11 @@
     crosshairEl.classList.add('hidden');
     lensEl.classList.remove('visible');
     const scale = viewportScale();
+    if (state.mode === 'ruler') {
+      updateRulerReadout();
+      hintText.textContent = `${Math.round(state.rect.width * scale.x)} × ${Math.round(state.rect.height * scale.y)} px measured · press C to copy`;
+      return;
+    }
     hintText.textContent = `${Math.round(state.rect.width * scale.x)} × ${Math.round(state.rect.height * scale.y)} px selected`;
   }
 
@@ -232,6 +376,14 @@
   }
 
   function finalizeCapture() {
+    if (state.mode === 'ruler') {
+      finalizeRuler();
+      return;
+    }
+    if (state.mode === 'picker') {
+      finalizePicker();
+      return;
+    }
     if (!state.ready) return;
     const image = shotEl;
     if (!image.complete || !image.naturalWidth) {
@@ -328,22 +480,38 @@
   }
 
   window.snapxOverlay.onInit((payload) => {
-    state.mode = payload.mode === 'lasso' ? 'lasso' : 'rect';
+    const requested = payload.mode === 'lasso' ? 'lasso' : payload.mode === 'ruler' ? 'ruler' : payload.mode === 'picker' ? 'picker' : 'rect';
+    state.mode = requested;
     state.imageWidth = payload.width;
     state.imageHeight = payload.height;
-    modeTitle.textContent = state.mode === 'lasso' ? 'Lasso capture' : 'Region capture';
+    modeTitle.textContent = requested === 'lasso' ? 'Lasso capture' : requested === 'ruler' ? 'Screen ruler' : requested === 'picker' ? 'Color picker' : 'Region capture';
     monitorLabel.textContent = payload.displayLabel || 'Display';
-    document.body.classList.toggle('lasso-mode', state.mode === 'lasso');
-    if (state.mode === 'lasso') {
+    document.body.classList.toggle('lasso-mode', requested === 'lasso');
+    document.body.classList.toggle('ruler-mode', requested === 'ruler');
+    document.body.classList.toggle('picker-mode', requested === 'picker');
+    document.body.classList.toggle('tool-mode', requested === 'ruler' || requested === 'picker');
+    if (requested === 'lasso') {
       hintText.textContent = 'Draw around any shape to capture it';
       document.querySelector('.hud-hint').innerHTML = '<kbd>ESC</kbd> to cancel <span></span><kbd>ENTER</kbd> to capture';
+    } else if (requested === 'ruler') {
+      hintText.textContent = 'Drag anywhere to measure an area';
+      document.querySelector('.hud-hint').innerHTML = '<kbd>ESC</kbd> to cancel <span></span><kbd>DRAG</kbd> to measure <span></span><kbd>C</kbd> copy';
+    } else if (requested === 'picker') {
+      hintText.textContent = 'Move over any pixel, then click to copy its color';
+      document.querySelector('.hud-hint').innerHTML = '<kbd>ESC</kbd> to cancel <span></span><kbd>CLICK</kbd> to copy hex';
     }
     shotEl.src = payload.screenshot;
     lensEl.style.backgroundImage = `url("${payload.screenshot}")`;
     shotEl.onload = () => {
       state.imageWidth = shotEl.naturalWidth;
       state.imageHeight = shotEl.naturalHeight;
+      if (requested === 'picker') preparePixelCanvas();
     };
+    if (shotEl.complete) {
+      state.imageWidth = shotEl.naturalWidth || state.imageWidth;
+      state.imageHeight = shotEl.naturalHeight || state.imageHeight;
+      if (requested === 'picker') preparePixelCanvas();
+    }
     resetSelection();
   });
 
@@ -353,6 +521,10 @@
     state.mouseY = point.y;
     updateCrosshair(point.x, point.y);
     updateLens(point.x, point.y);
+    if (state.mode === 'picker') {
+      updatePickerReadout(point.x, point.y);
+      captureBtn.disabled = false;
+    }
 
     if (!state.dragging) return;
     if (state.mode === 'lasso') {
@@ -369,7 +541,14 @@
 
   document.addEventListener('pointerdown', (event) => {
     if (event.button !== 0) return;
-    if (event.target.closest('.hud, .actions, .btn')) return;
+    if (event.target.closest('.hud, .actions, .btn, .tool-hud')) return;
+    if (state.mode === 'picker') {
+      const point = pointerPosition(event);
+      updatePickerReadout(point.x, point.y);
+      finalizePicker();
+      event.preventDefault();
+      return;
+    }
     if (state.ready) {
       resetSelection();
     }
@@ -399,6 +578,16 @@
       cancel();
       return;
     }
+    if (state.mode === 'picker' && (event.key === 'Enter' || event.key.toLowerCase() === 'c')) {
+      event.preventDefault();
+      finalizePicker();
+      return;
+    }
+    if (state.mode === 'ruler' && (event.key === 'Enter' || event.key.toLowerCase() === 'c')) {
+      event.preventDefault();
+      finalizeRuler();
+      return;
+    }
     if (event.key === 'Enter') {
       event.preventDefault();
       if (state.ready) finalizeCapture();
@@ -421,9 +610,13 @@
 
   cancelBtn.addEventListener('click', cancel);
   captureBtn.addEventListener('click', finalizeCapture);
+  rulerCopyBtn.addEventListener('click', finalizeRuler);
+  rulerCloseBtn.addEventListener('click', cancel);
+  pickerCopyBtn.addEventListener('click', finalizePicker);
+  pickerCloseBtn.addEventListener('click', cancel);
 
   document.addEventListener('pointerdown', (event) => {
-    if (event.button === 0 && event.target.closest('.hud, .actions')) {
+    if (event.button === 0 && event.target.closest('.hud, .actions, .tool-hud')) {
       event.stopPropagation();
     }
   }, true);

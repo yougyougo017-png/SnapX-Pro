@@ -9,6 +9,7 @@ import {
 } from '../ui.js';
 import { state, captures } from '../state.js';
 import { CAPTURE_MODES, CAPTURE_DELAYS, FORMAT_OPTIONS } from '../data.js';
+import { openScreenRuler, openColorPicker, openQrGenerator } from '../tools.js';
 
 const MODE_COPY = {
   region: 'Drag a precise rectangle anywhere on your screen.',
@@ -175,6 +176,30 @@ export async function renderCapture(ctx, root) {
             <div><b>Pro tip</b><p>Hold <kbd>Shift</kbd> while dragging for a perfect square, or press <kbd>Space</kbd> to nudge the selection.</p></div>
           </section>
 
+          <section class="pro-tools-card card">
+            <div class="section-head">
+              <div class="section-title">${icon('bolt', 15)} Pro tools</div>
+              <span class="pill gold">NEW</span>
+            </div>
+            <div class="pro-tools-list">
+              <button class="pro-tool-row" data-open-ruler type="button">
+                <span class="pro-tool-icon">${icon('ruler', 16)}</span>
+                <span><b>Screen ruler</b><small>Measure anything in native pixels</small></span>
+                ${icon('chevronRight', 12)}
+              </button>
+              <button class="pro-tool-row" data-open-picker type="button">
+                <span class="pro-tool-icon">${icon('eyedropper', 16)}</span>
+                <span><b>Color picker</b><small>Sample any pixel, copy HEX</small></span>
+                ${icon('chevronRight', 12)}
+              </button>
+              <button class="pro-tool-row" data-open-qrgen type="button">
+                <span class="pro-tool-icon">${icon('qr', 16)}</span>
+                <span><b>QR generator</b><small>Links, text, Wi-Fi and email</small></span>
+                ${icon('chevronRight', 12)}
+              </button>
+            </div>
+          </section>
+
           <section class="capture-health card">
             <div class="section-head"><div class="section-title">${icon('shieldCheck', 15)} Capture health</div><span class="pill green">${icon('check', 10)} Ready</span></div>
             <div class="health-list">
@@ -245,6 +270,9 @@ export async function renderCapture(ctx, root) {
   root.querySelector('[data-open-editor]')?.addEventListener('click', () => ctx.navigate('editor'));
   root.querySelector('[data-stage-import]')?.addEventListener('click', () => ctx.importImage('editor'));
   root.querySelector('[data-record-video]')?.addEventListener('click', () => ctx.openRecorder('video'));
+  root.querySelector('[data-open-ruler]')?.addEventListener('click', () => openScreenRuler());
+  root.querySelector('[data-open-picker]')?.addEventListener('click', () => openColorPicker());
+  root.querySelector('[data-open-qrgen]')?.addEventListener('click', () => openQrGenerator(ctx));
 
   const launchCapture = () => {
     ctx.runCaptureMode(mode, { delay, displayId });

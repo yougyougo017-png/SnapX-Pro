@@ -319,7 +319,8 @@ export function prettySource(source) {
     browser: 'Browser',
     game: 'Game capture',
     demo: 'Sample',
-    import: 'Imported'
+    import: 'Imported',
+    qr: 'QR code'
   };
   return labels[source] || 'Capture';
 }

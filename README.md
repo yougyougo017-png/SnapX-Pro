@@ -19,8 +19,11 @@ Snipping Tool gets the rectangle. SnapX Pro gets the whole workflow: capture, an
 
 - **Capture anything** — rectangle, window, full display, every monitor, freeform lasso, scrolling capture, timer, video, and GIF.
 - **Edit like a pro** — crop, pen, arrows, shapes, highlights, text, blur, pixelate, magnifier, color picker, layers, undo history, watermarks, and 25%–5000% zoom.
+- **Measure and sample** — a full-screen ruler with native pixel dimensions, diagonal and area, plus a system-wide color picker that copies HEX, RGB, or HSL.
+- **Generate QR codes** — turn links, text, Wi-Fi credentials, and email addresses into high-contrast PNG codes without leaving the app.
 - **AI when you want it** — on-device color extraction, 2× upscaling, and QR scanning work with no key. Connect an OpenAI key for OCR, summaries, code detection, sensitive-region detection, and removal planning.
 - **A library, not a folder** — instant search, favorites, tags, smart collections, timeline views, previews, drag-and-drop import, and local storage in your Pictures folder.
+- **Batch actions and version history** — multi-select captures to favorite, tag, export, or delete together, and roll any capture back through up to 20 archived versions.
 - **Pin to screen** — float any capture above other apps, drag it anywhere, then copy, save, or close it from the hover toolbar.
 - **Share without friction** — clipboard, drag-and-drop, Discord webhooks, Imgur uploads, Google Drive handoff, and instant links.
 - **Make it yours** — 11 signature themes, 3 community themes, corner radius, density, motion, acrylic, and a floating capture toolbar.
@@ -50,6 +53,16 @@ Snipping Tool gets the rectangle. SnapX Pro gets the whole workflow: capture, an
 | Delayed | — | 1, 3, 5, or 10 second countdown with a cancelable ring. |
 | Video | — | Local WebM recording with 30/60/120 fps options, saved to your Videos folder. |
 | GIF | — | Animated GIF recording saved straight into the library. |
+
+## Pro tools
+
+Open **Capture Studio → Pro tools** or press `Ctrl/Cmd + K` and search for any tool:
+
+- **Screen ruler** — drag over any part of the screen to measure width, height, diagonal, area, and position at native pixel resolution. The full measurement is copied to your clipboard automatically.
+- **Color picker** — hover the frozen desktop frame to sample any pixel, then click to copy its HEX value. RGB, HSL, and a recent-colors palette are available in the result card.
+- **QR generator** — link, Wi-Fi, email, and plain-text templates with adjustable size, error correction, and colors. Download the PNG, copy it to the clipboard, or save it straight to the library. All codes are generated locally.
+
+The ruler and picker reuse the capture overlay, so they work across every monitor without a separate window or permission prompt.
 
 ## Editor
 
@@ -86,12 +99,23 @@ API keys are stored with Electron `safeStorage` and never exposed to the rendere
 - Search across titles, tags, sources, and capture types
 - Smart collections for favorites, design, code, gaming, and long captures
 - Tag editing, favorite toggles, rename-free simplicity, and instant previews
+- Multi-select mode with one-click select all, batch favorite, add/remove tags, export to a folder, and delete
 - Drag-and-drop import from Explorer/Finder
 - Timeline-aware sorting and list/grid views
 - 11 signature themes plus 3 community editions, with live preview cards
 - Local vault count and storage meter
 
-Sample captures ship with the app so the gallery never looks empty. Every sample card and preview is labeled **Sample capture**.
+Sample captures ship with the app so the gallery never looks empty. Every sample card and preview is labeled **Sample capture**, and samples stay read-only in batch actions.
+
+## Version history
+
+Every capture can keep up to **20 archived versions**:
+
+- **Editor → Update** saves your edit over the current capture and archives the previous image first
+- **Preview → Version history** or the editor's history button lists every saved version with thumbnail, dimensions, size, and time
+- Selecting a version shows a full preview, lets you reveal the file in Explorer/Finder, or restore it
+- Restoring also archives the current image as **Before restore**, so switching back is always possible
+- Deleting a capture, clearing the library, or trimming old versions removes the associated files
 
 ## Pin to screen
 
@@ -187,6 +211,8 @@ src/
     app.js         Boot, routing, command palette, activity, drag/drop
     state.js       Normalized settings and capture state
     capture.js     Capture flows and result modals
+    tools.js       Screen ruler, color picker, and QR generator UI
+    versions.js    Per-capture version history
     recorder.js    WebM and GIF recording
     preview.js     Gallery preview modal
     pin.js         Pinned capture controls
@@ -217,10 +243,9 @@ macOS builds are unsigned by default. For distribution, add an Apple Developer I
 - True scrolling capture stitching
 - Direct Google Drive OAuth upload
 - Encrypted cloud sync across devices
-- Per-capture version history
 - Generative object removal
 - Plugin system and theme marketplace downloads
-- Screen ruler and game-capture profiles
+- Game-capture profiles
 - Signed/notarized release pipeline
 
 ## License

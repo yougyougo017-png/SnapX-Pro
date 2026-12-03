@@ -1,6 +1,6 @@
 {
   "name": "snapx-pro",
-  "version": "1.0.2",
+  "version": "1.1.0",
   "description": "SnapX Pro — Capture everything. Miss nothing.",
   "main": "electron/main.js",
   "author": "SnapX Labs",
@@ -129,6 +129,7 @@
     }
   },
   "dependencies": {
-    "electron-updater": "^6.8.11"
+    "electron-updater": "^6.8.11",
+    "qrcode": "^1.5.4"
   }
 }

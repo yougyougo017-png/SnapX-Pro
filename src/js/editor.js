@@ -10,6 +10,7 @@ import {
   copyText,
   confirmDialog
 } from './ui.js';
+import { openVersionHistory } from './versions.js';
 
 const TOOLS = [
   { id: 'select', name: 'Select', icon: 'cursor', key: 'V', hint: 'Move & select layers' },
@@ -137,8 +138,10 @@ export class SnapXEditor {
           <div class="editor-topbar-right">
             <button class="btn btn-secondary btn-sm" data-editor-action="copy" type="button">${icon('copy', 13)} Copy</button>
             <button class="btn btn-secondary btn-sm" data-editor-action="share" type="button">${icon('share', 13)} Share</button>
-            <button class="btn btn-primary btn-sm" data-editor-action="save" type="button">${icon('save', 13)} Save copy</button>
+            ${capture?.id && !capture.demo ? `<button class="btn btn-secondary btn-sm" data-editor-action="update" type="button">${icon('save', 13)} Update</button>` : ''}
+            <button class="btn btn-primary btn-sm" data-editor-action="save" type="button">${icon('download', 13)} Save copy</button>
             <span class="separator-v"></span>
+            ${capture?.id && !capture.demo ? `<button class="icon-btn" data-editor-action="versions" type="button" data-tip="Version history">${icon('history', 15)}</button>` : ''}
             <button class="icon-btn" data-editor-action="export" type="button" data-tip="Download PNG">${icon('download', 15)}</button>
           </div>
         </header>
@@ -875,6 +878,8 @@ export class SnapXEditor {
     if (action === 'zoom-menu') return this.openZoomMenu();
     if (action === 'copy') return this.copyToClipboard();
     if (action === 'share') return this.share();
+    if (action === 'update') return this.updateCapture();
+    if (action === 'versions') return this.openVersions();
     if (action === 'save') return this.saveToLibrary();
     if (action === 'export') return this.exportPng();
     if (action === 'open') return this.openImagePicker();
@@ -1243,7 +1248,8 @@ export class SnapXEditor {
     }
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
       event.preventDefault();
-      this.saveToLibrary();
+      if (this.capture?.id && !this.capture.demo) this.updateCapture();
+      else this.saveToLibrary();
       return;
     }
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'c' && !window.getSelection()?.toString()) {
@@ -1559,6 +1565,56 @@ export class SnapXEditor {
   exportDataUrl() {
     this.renderCanvas({ exporting: true });
     return this.canvas.toDataURL('image/png');
+  }
+
+  async updateCapture() {
+    if (!this.canvas.width) {
+      toast('Open an image first', { type: 'info' });
+      return null;
+    }
+    if (!this.capture?.id || this.capture.demo) {
+      toast('Open a local capture to update it', { type: 'info', detail: 'Save copy creates a new capture instead.' });
+      return null;
+    }
+    const dataUrl = this.exportDataUrl();
+    const title = this.host.querySelector('[data-editor-title]').value.trim() || this.capture.title || 'Edited capture';
+    try {
+      const result = await window.snapx.gallery.commitVersion(this.capture.id, {
+        dataUrl,
+        title,
+        width: this.canvas.width,
+        height: this.canvas.height,
+        tags: this.capture.tags || [],
+        label: 'Before editor update'
+      });
+      await this.app.refreshGallery({ silent: true });
+      Object.assign(this.capture, result.item || {});
+      this.saved = true;
+      this.dirty = false;
+      this.updateSaveState();
+      toast('Capture updated', {
+        type: 'success',
+        detail: result.archived ? 'The previous image was saved to version history.' : 'Your library now shows the new image.'
+      });
+      return result.item;
+    } catch (error) {
+      toast(error.message || 'Could not update capture', { type: 'error' });
+      return null;
+    }
+  }
+
+  openVersions() {
+    if (!this.capture?.id || this.capture.demo) {
+      toast('Version history is available for local captures', { type: 'info' });
+      return null;
+    }
+    return openVersionHistory(this.app, this.capture, {
+      skipRerender: true,
+      onRestored: (item) => {
+        Object.assign(this.capture, item || {});
+        this.loadCapture(this.capture);
+      }
+    });
   }
 
   async saveToLibrary(options = {}) {

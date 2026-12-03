@@ -49,7 +49,7 @@
     <div class="hud-hint"><kbd>ESC</kbd> to cancel <span></span><kbd>SHIFT</kbd> for square</div>
     <div class="rec-dot"><i></i> Live desktop</div>
   </header>
-  <footer class="actions">
+  <footer class="actions" id="captureActions">
     <div class="hint">
       <span class="mouse">
         <svg viewBox="0 0 24 24" fill="none"><rect x="6" y="3" width="12" height="18" rx="6" stroke="currentColor" stroke-width="1.4"/><path d="M12 7v4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
@@ -66,6 +66,20 @@
       </button>
     </div>
   </footer>
+  <div class="tool-hud hidden" id="rulerHud">
+    <span class="tool-hud-icon">
+      <svg viewBox="0 0 24 24" fill="none"><path d="m4 15 11-11 5 5L9 20l-5-5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="m8 11 2 2M11 8l2 2M14 5l2 2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+    </span>
+    <div class="tool-hud-values"><b id="rulerSize">0 × 0 px</b><span id="rulerExtra">Drag to measure an area</span></div>
+    <button id="rulerCopyBtn" class="btn gold" type="button">Copy measurement</button>
+    <button id="rulerCloseBtn" class="btn ghost" type="button">Close</button>
+  </div>
+  <div class="tool-hud picker-hud hidden" id="pickerHud">
+    <span class="picker-swatch" id="pickerSwatch"></span>
+    <div class="tool-hud-values"><b id="pickerHex">#000000</b><span id="pickerFormats">Move over any pixel</span></div>
+    <button id="pickerCopyBtn" class="btn gold" type="button">Copy hex</button>
+    <button id="pickerCloseBtn" class="btn ghost" type="button">Close</button>
+  </div>
   <div id="toast" class="toast"></div>
   <script src="overlay.js"></script>
 </body>

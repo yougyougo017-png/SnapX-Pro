@@ -12,6 +12,7 @@ import {
 } from './ui.js';
 import { icon } from './icons.js';
 import { state, captures, displaySize } from './state.js';
+import { openVersionHistory } from './versions.js';
 
 function itemSource(capture) {
   return capture.dataUrl || capture.url || capture.src;
@@ -87,6 +88,7 @@ export function openPreview(ctx, capture, options = {}) {
             <div class="preview-action-list">
               <button class="preview-action" data-preview-export type="button">${icon('download', 14)} Export file <span>${icon('chevronRight', 11)}</span></button>
               <button class="preview-action" data-preview-link type="button">${icon('link', 14)} Copy image link <span>${icon('chevronRight', 11)}</span></button>
+              ${capture.demo ? '' : `<button class="preview-action" data-preview-history type="button">${icon('history', 14)} Version history <span>${icon('chevronRight', 11)}</span></button>`}
               <button class="preview-action" data-preview-ai type="button">${icon('ai', 14)} Analyze with AI <span>${icon('chevronRight', 11)}</span></button>
             </div>
           </div>
@@ -160,6 +162,10 @@ export function openPreview(ctx, capture, options = {}) {
   modal.modal.querySelector('[data-preview-share]')?.addEventListener('click', () => {
     modal.close();
     ctx.openShare(capture);
+  });
+  modal.modal.querySelector('[data-preview-history]')?.addEventListener('click', () => {
+    modal.close();
+    setTimeout(() => openVersionHistory(ctx, capture), 180);
   });
   modal.modal.querySelector('[data-preview-ai]')?.addEventListener('click', () => {
     modal.close();
