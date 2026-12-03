@@ -201,6 +201,14 @@ function analyze(prev, next) {
   if (refined.ratio < 0.35) {
     return { dy: 0, noOverlap: true, score: refined.ratio, candidates: top };
   }
+  if (refined.dy <= 0) {
+    return {
+      skip: true,
+      reason: refined.dy < 0 ? 'backward' : 'same',
+      score: refined.ratio,
+      candidates: top
+    };
+  }
   return { dy: refined.dy, score: refined.ratio, candidates: top };
 }
 
@@ -230,6 +238,10 @@ async function grabFrame() {
       setLive('Captured', 'ok');
     } else {
       const decision = await analyze(frames[frames.length - 1], frame);
+      if (!decision.skip && !decision.noOverlap && decision.dy <= 0) {
+        decision.skip = true;
+        decision.reason = decision.dy < 0 ? 'backward' : 'same';
+      }
       window.__lastScrollAnalysis = { decision, frameCount: frames.length + 1, at: Date.now() };
       if (decision.skip) {
         if (decision.reason === 'backward') {
@@ -245,7 +257,7 @@ async function grabFrame() {
         frames.push({ ...frame, dy, noOverlap });
         const added = noOverlap
           ? Math.max(1, frame.height - Math.round(frame.height * 0.1))
-          : (dy > 0 ? dy : frame.height);
+          : dy;
         totalHeight += added;
         if (noOverlap) {
           setLive('No overlap', 'warn');

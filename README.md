@@ -11,7 +11,8 @@
   Built with Electron, vanilla ES modules, and a glass-and-gold interface that feels at home next to Discord, Windows 11, and macOS.
 </p>
 
-<p align="center"><b>New in 1.2.0</b> — real scrolling-capture stitching, pause/resume recording, quality presets, and optional microphone audio.</p>
+<p align="center"><b>New in 1.2.0</b> — real scrolling-capture stitching, pause/resume recording, quality presets, and optional microphone audio.<br>
+<b>1.2.1</b> — duplicate-frame protection, automatic stitched previews, and microphone recording preview fixes.</p>
 
 ---
 

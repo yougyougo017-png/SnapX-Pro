@@ -287,7 +287,7 @@ async function bindMainEvents() {
       detail: `${item.width} × ${item.height} · ${Number(payload.frames || 0)} frames`
     });
     refreshGallery({ silent: true })
-      .then(() => openPreview(item))
+      .then(() => openPreview(ctx, item))
       .catch(() => {});
   });
   window.snapx?.events.onNavigate?.((page) => {

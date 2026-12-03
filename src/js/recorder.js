@@ -32,11 +32,16 @@ function supportedMime() {
 }
 
 function blobToDataUrl(blob) {
+  // Codec lists like "video/webm;codecs=vp9,opus" contain a comma, which data-URL
+  // parsers treat as the payload separator. Use a generic type for the preview URL;
+  // the codecs are still declared inside the WebM container itself.
+  const safeType = /^video\/webm/i.test(blob.type) ? 'video/webm' : blob.type;
+  const safeBlob = safeType === blob.type ? blob : new Blob([blob], { type: safeType });
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result));
     reader.onerror = () => reject(new Error('Could not read recording'));
-    reader.readAsDataURL(blob);
+    reader.readAsDataURL(safeBlob);
   });
 }
 
