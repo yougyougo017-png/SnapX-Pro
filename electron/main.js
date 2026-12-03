@@ -358,7 +358,7 @@ function installUpdate() {
   quitting = true;
   setImmediate(() => {
     try {
-      autoUpdater.quitAndInstall(false, true);
+      autoUpdater.quitAndInstall(true, true);
     } catch (error) {
       quitting = false;
       broadcastUpdate({ status: 'error', message: friendlyUpdateError(error) });
