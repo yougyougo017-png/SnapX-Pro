@@ -65,6 +65,13 @@ contextBridge.exposeInMainWorld('snapx', {
     setSource: (displayId) => ipcRenderer.invoke('recording:set-source', displayId),
     save: (payload) => ipcRenderer.invoke('recording:save', payload)
   },
+  updates: {
+    status: () => ipcRenderer.invoke('update:status'),
+    check: () => ipcRenderer.invoke('update:check'),
+    download: () => ipcRenderer.invoke('update:download'),
+    install: () => ipcRenderer.invoke('update:install'),
+    onStatus: (callback) => on('update:status', callback)
+  },
   settings: {
     get: () => ipcRenderer.invoke('settings:get'),
     update: (patch) => ipcRenderer.invoke('settings:update', patch),

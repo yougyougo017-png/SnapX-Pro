@@ -457,10 +457,39 @@ function sectionAbout(ctx) {
         </div>
       </div>
 
+      <div class="settings-card card update-card" data-update-card>
+        <div class="settings-card-head">
+          <span class="settings-card-icon">${icon('cloudDown', 16)}</span>
+          <div><h3>App updates</h3><p>Verified GitHub Releases, checked quietly in the background.</p></div>
+          <span class="pill gold" data-update-badge>Ready</span>
+        </div>
+        <div class="update-status">
+          <div class="update-status-copy">
+            <b data-update-title>SnapX Pro ${escapeHtml(info.version || '1.0.0')}</b>
+            <span data-update-detail>Check GitHub Releases for a newer build.</span>
+          </div>
+          <div class="update-actions">
+            <button class="btn btn-primary btn-sm" data-update-check type="button">${icon('rotate', 13)} Check now</button>
+            <button class="btn btn-primary btn-sm" data-update-download type="button" hidden>${icon('download', 13)} Download update</button>
+            <button class="btn btn-primary btn-sm" data-update-install type="button" hidden>${icon('rotate', 13)} Restart &amp; install</button>
+            <button class="btn btn-secondary btn-sm" data-update-releases type="button" hidden>${icon('external', 12)} Open releases</button>
+          </div>
+        </div>
+        <div class="update-progress" data-update-progress hidden>
+          <div class="update-progress-track"><span data-update-progress-bar></span></div>
+          <span data-update-progress-label>0%</span>
+        </div>
+        <div class="update-toggles">
+          ${toggleRow('autoCheck', 'Check automatically', 'Look for new versions on launch and every six hours.', state.settings?.updates?.autoCheck !== false, 'updates')}
+          ${toggleRow('autoDownload', 'Download automatically', 'Fetch updates in the background, then ask before restarting.', Boolean(state.settings?.updates?.autoDownload), 'updates')}
+        </div>
+        <p class="update-footnote" data-update-footnote>Updates come from GitHub Releases and are verified against the published checksum. Installed builds only.</p>
+      </div>
+
       <div class="about-links card">
-        <button data-open-link="https://github.com/snapxlabs/snapx-pro" type="button">${icon('code', 14)} GitHub repository ${icon('external', 10)}</button>
-        <button data-open-link="https://github.com/snapxlabs/snapx-pro/releases" type="button">${icon('download', 14)} Release notes ${icon('external', 10)}</button>
-        <button data-open-link="https://github.com/snapxlabs/snapx-pro/issues" type="button">${icon('alert', 14)} Report an issue ${icon('external', 10)}</button>
+        <button data-open-link="https://github.com/yougyougo017-png/SnapX-Pro" type="button">${icon('code', 14)} GitHub repository ${icon('external', 10)}</button>
+        <button data-open-link="https://github.com/yougyougo017-png/SnapX-Pro/releases" type="button">${icon('download', 14)} Release notes ${icon('external', 10)}</button>
+        <button data-open-link="https://github.com/yougyougo017-png/SnapX-Pro/issues" type="button">${icon('alert', 14)} Report an issue ${icon('external', 10)}</button>
         <span>© 2026 SnapX Labs · MIT License</span>
       </div>
     </section>
@@ -474,6 +503,164 @@ function sectionMarkup(section, settings, ctx) {
   if (section === 'storage') return sectionStorage(settings);
   if (section === 'about') return sectionAbout(ctx);
   return sectionGeneral(settings);
+}
+
+const UPDATE_BADGES = {
+  idle: ['Ready', 'gold'],
+  checking: ['Checking', 'blue'],
+  available: ['Update available', 'gold'],
+  downloading: ['Downloading', 'blue'],
+  downloaded: ['Ready to install', 'green'],
+  'not-available': ['Up to date', 'green'],
+  error: ['Check failed', 'red'],
+  disabled: ['Manual', 'gold']
+};
+
+function updateCheckedLabel(iso) {
+  if (!iso) return null;
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return null;
+  return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+function paintUpdateCard(card, update) {
+  if (!card || !update) return;
+  const version = update.currentVersion || state.info?.version || '1.0.0';
+  const displayStatus = update.canCheck ? (update.status || 'idle') : 'disabled';
+  const [badgeLabel, badgeTone] = UPDATE_BADGES[displayStatus] || UPDATE_BADGES.idle;
+  const checked = updateCheckedLabel(update.lastChecked);
+
+  const badge = card.querySelector('[data-update-badge]');
+  if (badge) {
+    badge.textContent = badgeLabel;
+    badge.className = `pill ${badgeTone}`;
+  }
+
+  const title = card.querySelector('[data-update-title]');
+  const detail = card.querySelector('[data-update-detail]');
+  let titleText = `SnapX Pro ${version}`;
+  let detailText = 'Check GitHub Releases for a newer build.';
+
+  if (displayStatus === 'checking') {
+    titleText = 'Looking for updates…';
+    detailText = 'Contacting GitHub Releases.';
+  } else if (displayStatus === 'available') {
+    titleText = `Version ${update.version || 'new'} is available`;
+    detailText = update.releaseName || 'Download it now. Your current install stays untouched until you restart.';
+  } else if (displayStatus === 'downloading') {
+    titleText = `Downloading ${update.version || 'update'}`;
+    detailText = `${formatBytes(update.transferred)} of ${formatBytes(update.total)} · ${formatBytes(update.bytesPerSecond)}/s`;
+  } else if (displayStatus === 'downloaded') {
+    titleText = `Version ${update.version || 'new'} is ready`;
+    detailText = 'Restart SnapX Pro to finish installing. Your settings and library stay put.';
+  } else if (displayStatus === 'not-available') {
+    titleText = "You're on the latest version";
+    detailText = checked ? `Checked at ${checked} · SnapX Pro ${version}` : `You are running SnapX Pro ${version}.`;
+  } else if (displayStatus === 'error') {
+    titleText = "Couldn't check for updates";
+    detailText = update.message || 'Try again in a moment.';
+  } else if (displayStatus === 'disabled') {
+    titleText = 'Auto-updates unavailable';
+    detailText = update.message || update.supportMessage || 'Auto-updates are available in packaged builds.';
+  }
+
+  if (title) title.textContent = titleText;
+  if (detail) detail.textContent = detailText;
+
+  const progress = card.querySelector('[data-update-progress]');
+  const progressBar = card.querySelector('[data-update-progress-bar]');
+  const progressLabel = card.querySelector('[data-update-progress-label]');
+  const percent = Math.max(0, Math.min(100, Number(update.progress) || 0));
+  if (progress) progress.hidden = !(displayStatus === 'downloading' || displayStatus === 'downloaded');
+  if (progressBar) progressBar.style.width = `${percent}%`;
+  if (progressLabel) progressLabel.textContent = `${percent}%`;
+
+  const checkButton = card.querySelector('[data-update-check]');
+  const downloadButton = card.querySelector('[data-update-download]');
+  const installButton = card.querySelector('[data-update-install]');
+  const releasesButton = card.querySelector('[data-update-releases]');
+  if (checkButton) {
+    checkButton.hidden = !update.canCheck || ['checking', 'downloading', 'downloaded'].includes(displayStatus);
+    checkButton.disabled = displayStatus === 'checking' || displayStatus === 'downloading';
+  }
+  if (downloadButton) downloadButton.hidden = displayStatus !== 'available';
+  if (installButton) installButton.hidden = displayStatus !== 'downloaded';
+  if (releasesButton) releasesButton.hidden = !(displayStatus === 'disabled' || displayStatus === 'error');
+
+  const footnote = card.querySelector('[data-update-footnote]');
+  if (footnote) {
+    footnote.textContent = update.platform === 'darwin'
+      ? 'This macOS build is unsigned, so updates install manually from GitHub Releases.'
+      : update.isPortable
+        ? 'Portable builds do not auto-update. Grab the latest portable build from GitHub Releases.'
+        : 'Updates come from GitHub Releases and are verified against the published checksum. Installed builds only.';
+  }
+}
+
+async function hydrateUpdateCard(root, ctx) {
+  const card = root.querySelector('[data-update-card]');
+  const updates = window.snapx?.updates;
+  if (!card || !updates) return;
+
+  const apply = (update) => {
+    if (card.isConnected) paintUpdateCard(card, update);
+  };
+
+  card.querySelector('[data-update-check]')?.addEventListener('click', async (event) => {
+    const button = event.currentTarget;
+    setBusy(button, true, 'Checking…');
+    try {
+      apply(await updates.check());
+    } catch (error) {
+      toast(error.message || 'Could not check for updates', { type: 'error' });
+    } finally {
+      setBusy(button, false);
+    }
+  });
+
+  card.querySelector('[data-update-download]')?.addEventListener('click', async (event) => {
+    const button = event.currentTarget;
+    setBusy(button, true, 'Starting…');
+    try {
+      apply(await updates.download());
+    } catch (error) {
+      toast(error.message || 'Could not download the update', { type: 'error' });
+    } finally {
+      setBusy(button, false);
+    }
+  });
+
+  card.querySelector('[data-update-install]')?.addEventListener('click', async (event) => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    try {
+      const started = await updates.install();
+      if (!started) {
+        button.disabled = false;
+        toast('The update is not ready to install yet.', { type: 'error' });
+      }
+    } catch (error) {
+      button.disabled = false;
+      toast(error.message || 'Could not restart the updater', { type: 'error' });
+    }
+  });
+
+  card.querySelector('[data-update-releases]')?.addEventListener('click', async () => {
+    const snapshot = await updates.status().catch(() => null);
+    window.snapx.app.openExternal(snapshot?.releasesUrl || 'https://github.com/yougyougo017-png/SnapX-Pro/releases');
+  });
+
+  let snapshot = null;
+  try {
+    snapshot = await updates.status();
+  } catch {
+    /* ignore */
+  }
+  if (!card.isConnected) return;
+  if (snapshot) apply(snapshot);
+
+  const unsubscribe = updates.onStatus?.(apply);
+  if (typeof unsubscribe === 'function') ctx.onCleanup?.(unsubscribe);
 }
 
 export function renderSettings(ctx, root, params = {}) {
@@ -726,6 +913,12 @@ export function renderSettings(ctx, root, params = {}) {
   root.querySelectorAll('[data-open-link]').forEach((button) => {
     button.addEventListener('click', () => window.snapx.app.openExternal(button.dataset.openLink));
   });
-  root.querySelector('[data-open-github]')?.addEventListener('click', () => window.snapx.app.openExternal('https://github.com/snapxlabs/snapx-pro'));
-  root.querySelector('[data-check-updates]')?.addEventListener('click', () => toast('You are on the latest build', { type: 'success', detail: 'SnapX Pro 1.0.0 · up to date' }));
+  root.querySelector('[data-open-github]')?.addEventListener('click', () => window.snapx.app.openExternal('https://github.com/yougyougo017-png/SnapX-Pro'));
+  root.querySelector('[data-check-updates]')?.addEventListener('click', () => {
+    root.querySelector('[data-update-card]')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    const check = root.querySelector('[data-update-check]');
+    if (check && !check.hidden && !check.disabled) check.click();
+  });
+
+  hydrateUpdateCard(root, ctx);
 }

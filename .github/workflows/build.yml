@@ -40,7 +40,10 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: snapx-pro-windows
-          path: release/*.exe
+          path: |
+            release/*.exe
+            release/*.yml
+            release/*.blockmap
           if-no-files-found: error
           retention-days: 30
 
@@ -64,6 +67,8 @@ jobs:
           path: |
             release/*.dmg
             release/*.zip
+            release/*.yml
+            release/*.blockmap
           if-no-files-found: error
           retention-days: 30
 
@@ -87,10 +92,21 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release create "$GITHUB_REF_NAME" \
-            release/windows/*.exe \
-            release/macos/*.dmg \
-            release/macos/*.zip \
-            --repo "$GITHUB_REPOSITORY" \
-            --title "SnapX Pro ${GITHUB_REF_NAME#v}" \
-            --generate-notes
+          shopt -s nullglob
+          files=(
+            release/windows/*.exe
+            release/windows/*.yml
+            release/windows/*.blockmap
+            release/macos/*.dmg
+            release/macos/*.zip
+            release/macos/*.yml
+            release/macos/*.blockmap
+          )
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "${files[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" "${files[@]}" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "SnapX Pro ${GITHUB_REF_NAME#v}" \
+              --generate-notes
+          fi

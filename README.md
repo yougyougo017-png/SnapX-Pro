@@ -23,6 +23,7 @@ Snipping Tool gets the rectangle. SnapX Pro gets the whole workflow: capture, an
 - **A library, not a folder** — instant search, favorites, tags, smart collections, timeline views, previews, drag-and-drop import, and local storage in your Pictures folder.
 - **Share without friction** — clipboard, drag-and-drop, Discord webhooks, Imgur uploads, Google Drive handoff, and instant links.
 - **Make it yours** — 11 signature themes, 3 community themes, corner radius, density, motion, acrylic, and a floating capture toolbar.
+- **Stay current** — built-in GitHub Releases updates with background checks, download progress, and one-click restart on installed Windows builds.
 
 ## Screenshots
 
@@ -186,9 +187,19 @@ src/
     views/         Dashboard, gallery, capture, studio, themes, settings
 ```
 
+## Updates
+
+Installed Windows builds check GitHub Releases on launch and every six hours, then surface new versions in **Settings → About**. You can check manually, download in the background with live progress, and restart straight into the new version. The checksum published in `latest.yml` is verified before an installer runs.
+
+- **Installed Windows builds** — full auto-update support.
+- **Portable Windows builds** — no silent updates; the About card links to the latest portable download.
+- **macOS builds** — the current DMGs are unsigned, so macOS cannot install updates silently. The About card explains this and links to GitHub Releases. Add Developer ID signing and notarization to enable in-app macOS updates later.
+
+Release builds generate `latest.yml`, `latest-mac.yml`, and blockmaps. The release workflow attaches them alongside the installers; without those files the updater reports that no update metadata exists yet.
+
 ## CI builds
 
-`.github/workflows/build.yml` builds Windows installers on `windows-latest` and macOS DMGs/ZIPs on `macos-latest` for every push, pull request, tag, or manual dispatch. Artifacts are uploaded to the workflow run, and pushing a `v*` tag publishes a GitHub Release with every installer attached.
+`.github/workflows/build.yml` builds Windows installers on `windows-latest` and macOS DMGs/ZIPs on `macos-latest` for every push, pull request, tag, or manual dispatch. Artifacts are uploaded to the workflow run, and pushing a `v*` tag publishes a GitHub Release with every installer, update manifest, and blockmap attached.
 
 macOS builds are unsigned by default. For distribution, add an Apple Developer ID certificate and notarization secrets, then set `CSC_IDENTITY_AUTO_DISCOVERY` and `APPLE_ID`/`APPLE_APP_SPECIFIC_PASSWORD` in the workflow.
 

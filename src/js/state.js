@@ -81,6 +81,10 @@ export function normalizeSettings(raw = {}) {
       provider: 'openai',
       model: 'gpt-4o-mini'
     },
+    updates: {
+      autoCheck: true,
+      autoDownload: false
+    },
     integrations: {
       cloudSync: false
     },
@@ -96,6 +100,7 @@ export function normalizeSettings(raw = {}) {
     ui: { ...defaults.ui, ...(raw.ui || {}) },
     shortcuts: { ...defaults.shortcuts, ...(raw.shortcuts || {}) },
     ai: { ...defaults.ai, ...(raw.ai || {}) },
+    updates: { ...defaults.updates, ...(raw.updates || {}) },
     integrations: { ...defaults.integrations, ...(raw.integrations || {}) },
     secrets: raw.secrets || {}
   };

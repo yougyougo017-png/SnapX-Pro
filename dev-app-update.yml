@@ -1,0 +1,4 @@
+provider: github
+owner: yougyougo017-png
+repo: SnapX-Pro
+updaterCacheDirName: snapx-pro-updater

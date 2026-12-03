@@ -2350,6 +2350,21 @@ html[data-acrylic='false'] .card {
 .about-links button { display: flex; align-items: center; gap: 5px; padding: 5px 8px; border-radius: 6px; color: var(--muted-strong); font-size: 8.5px; }
 .about-links button:hover { color: var(--accent); background: var(--surface-soft); }
 .about-links span { margin-left: auto; color: var(--muted); font-size: 7.5px; }
+.update-card { padding: 18px; }
+.update-card .settings-card-head { align-items: center; }
+.update-card .settings-card-head .pill { margin-left: auto; flex: none; }
+.update-status { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-top: 12px; padding: 13px 14px; border-radius: 10px; background: var(--surface-soft); border: 1px solid var(--stroke); }
+.update-status-copy { min-width: 0; }
+.update-status-copy b { display: block; font-size: 10.5px; font-weight: 650; color: var(--text-soft); }
+.update-status-copy span { display: block; margin-top: 3px; color: var(--muted); font-size: 8.5px; line-height: 1.55; }
+.update-actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px; flex-wrap: wrap; flex: none; }
+.update-progress { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
+.update-progress-track { flex: 1; height: 5px; border-radius: 99px; background: var(--surface-soft); border: 1px solid var(--stroke); overflow: hidden; }
+.update-progress-track span { display: block; width: 0; height: 100%; border-radius: inherit; background: var(--gradient-accent); box-shadow: 0 0 12px var(--glow); transition: width .25s var(--ease); }
+.update-progress > span { min-width: 36px; text-align: right; color: var(--accent); font-family: var(--font-mono); font-size: 8.5px; }
+.update-toggles { margin-top: 12px; border-top: 1px solid var(--stroke); }
+.update-toggles .switch-row { padding: 10px 0; }
+.update-footnote { margin-top: 10px; color: var(--muted); font-size: 7.5px; line-height: 1.55; }
 
 /* ── Editor ─────────────────────────────────────────────────────────── */
 .route-editor { padding: 0 !important; height: 100%; max-width: none !important; }
@@ -2536,6 +2551,8 @@ html[data-acrylic='false'] .card {
   .editor-body { grid-template-columns: 54px minmax(0, 1fr); }
   .about-hero { flex-wrap: wrap; }
   .about-actions { width: 100%; flex-direction: row; }
+  .update-status { align-items: flex-start; flex-direction: column; }
+  .update-actions { width: 100%; justify-content: flex-start; }
   .storage-overview { flex-wrap: wrap; }
   .storage-overview-actions { width: 100%; flex-direction: row; }
 }

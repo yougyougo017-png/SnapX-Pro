@@ -26,9 +26,20 @@ const fsp = fs.promises;
 const crypto = require('node:crypto');
 const { pathToFileURL } = require('node:url');
 
+let autoUpdater = null;
+try {
+  ({ autoUpdater } = require('electron-updater'));
+} catch (error) {
+  console.warn('[SnapX] Auto-updater is unavailable:', error.message);
+}
+
 const isMac = process.platform === 'darwin';
 const isWin = process.platform === 'win32';
 const isDev = process.argv.includes('--dev');
+const isPortable = Boolean(process.env.PORTABLE_EXECUTABLE_DIR || process.env.PORTABLE_EXECUTABLE_FILE);
+const RELEASES_URL = 'https://github.com/yougyougo017-png/SnapX-Pro/releases';
+const devUpdateConfigPath = path.join(__dirname, '..', 'dev-app-update.yml');
+const devUpdatesAvailable = !app.isPackaged && fs.existsSync(devUpdateConfigPath);
 
 app.setName('SnapX Pro');
 if (isWin) app.setAppUserModelId('com.snapxlabs.pro');
@@ -69,6 +80,22 @@ let gallery = { items: [] };
 let overlaySession = null;
 let recordingDisplayId = null;
 
+const updateState = {
+  status: 'idle',
+  version: null,
+  releaseName: null,
+  releaseDate: null,
+  progress: 0,
+  transferred: 0,
+  total: 0,
+  bytesPerSecond: 0,
+  message: null,
+  lastChecked: null
+};
+let updateCheckTimer = null;
+let updateStartupTimer = null;
+let updaterConfigured = false;
+
 const DEFAULT_SETTINGS = {
   version: 1,
   theme: 'royal',
@@ -105,6 +132,10 @@ const DEFAULT_SETTINGS = {
   ai: {
     provider: 'openai',
     model: 'gpt-4o-mini'
+  },
+  updates: {
+    autoCheck: true,
+    autoDownload: false
   },
   integrations: {
     cloudSync: false
@@ -174,6 +205,232 @@ function publicSettings() {
       imgurClientId: Boolean(secrets.imgurClientId)
     }
   };
+}
+
+function updateSupport() {
+  if (isMac) {
+    return {
+      supported: false,
+      message: 'This macOS build is not signed, so macOS will not install updates silently. Download the latest DMG from GitHub Releases.'
+    };
+  }
+  if (isPortable) {
+    return {
+      supported: false,
+      message: 'Portable builds do not auto-update. Download the latest portable build from GitHub Releases.'
+    };
+  }
+  return { supported: true, message: null };
+}
+
+function updateCanCheck() {
+  return Boolean(autoUpdater)
+    && updateSupport().supported
+    && (app.isPackaged || (isDev && devUpdatesAvailable));
+}
+
+function updateSnapshot() {
+  return {
+    ...updateState,
+    currentVersion: app.getVersion(),
+    canCheck: updateCanCheck(),
+    isPackaged: app.isPackaged,
+    isDev,
+    isPortable,
+    platform: process.platform,
+    arch: process.arch,
+    releasesUrl: RELEASES_URL,
+    supportMessage: updateSupport().message,
+    autoCheck: settings.updates?.autoCheck !== false,
+    autoDownload: Boolean(settings.updates?.autoDownload)
+  };
+}
+
+function broadcastUpdate(patch = {}) {
+  Object.assign(updateState, patch);
+  const snapshot = updateSnapshot();
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('update:status', snapshot);
+  }
+  return snapshot;
+}
+
+function friendlyUpdateError(error) {
+  const message = String(error?.message || error || 'Update check failed.');
+  if (/latest(-mac)?\.yml|app-update\.yml|404|not found/i.test(message)) {
+    return 'No update metadata was found for this build yet.';
+  }
+  if (/net::|ENOTFOUND|ECONN|ETIMEDOUT|network/i.test(message)) {
+    return 'Could not reach GitHub Releases. Check your connection and try again.';
+  }
+  if (isMac && /sign|signature|code sign/i.test(message)) {
+    return 'macOS auto-updates require a signed build.';
+  }
+  return message.replace(/\s+/g, ' ').slice(0, 240);
+}
+
+function notifyUpdate(title, body) {
+  if (!settings.behavior?.notify) return;
+  if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused()) return;
+  if (!Notification.isSupported()) return;
+  try {
+    const notification = new Notification({ title, body });
+    notification.on('click', () => {
+      showMainWindow();
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('navigate', 'settings:about');
+    });
+    notification.show();
+  } catch {
+    /* ignore */
+  }
+}
+
+function applyUpdateSettings() {
+  if (autoUpdater) autoUpdater.autoDownload = Boolean(settings.updates?.autoDownload);
+  scheduleUpdateChecks();
+}
+
+function scheduleUpdateChecks() {
+  if (updateCheckTimer) clearInterval(updateCheckTimer);
+  updateCheckTimer = null;
+  if (updateStartupTimer) clearTimeout(updateStartupTimer);
+  updateStartupTimer = null;
+  if (!autoUpdater || !updateCanCheck() || settings.updates?.autoCheck === false) return;
+  updateStartupTimer = setTimeout(() => {
+    checkForUpdates(false).catch(() => {});
+  }, 9000);
+  updateCheckTimer = setInterval(() => {
+    checkForUpdates(false).catch(() => {});
+  }, 6 * 60 * 60 * 1000);
+  updateCheckTimer.unref?.();
+}
+
+async function checkForUpdates(manual = false) {
+  if (!autoUpdater) {
+    return broadcastUpdate({ status: 'disabled', message: 'The updater is not available in this build.' });
+  }
+  const support = updateSupport();
+  if (!support.supported) {
+    return broadcastUpdate({ status: 'disabled', message: support.message });
+  }
+  if (!updateCanCheck()) {
+    return broadcastUpdate({ status: 'disabled', message: 'Auto-updates are available in packaged builds. Use a tagged release to test.' });
+  }
+  if (updateState.status === 'checking' || updateState.status === 'downloading') {
+    return updateSnapshot();
+  }
+  broadcastUpdate({ status: 'checking', message: manual ? 'Checking GitHub Releases…' : null });
+  try {
+    await autoUpdater.checkForUpdates();
+  } catch (error) {
+    broadcastUpdate({
+      status: 'error',
+      message: friendlyUpdateError(error),
+      lastChecked: new Date().toISOString()
+    });
+  }
+  return updateSnapshot();
+}
+
+async function downloadUpdate() {
+  if (!autoUpdater) {
+    return broadcastUpdate({ status: 'disabled', message: 'The updater is not available in this build.' });
+  }
+  const support = updateSupport();
+  if (!support.supported) {
+    return broadcastUpdate({ status: 'disabled', message: support.message });
+  }
+  if (updateState.status === 'downloading') return updateSnapshot();
+  if (!updateState.version) {
+    return broadcastUpdate({ status: 'error', message: 'Check for an update before downloading.' });
+  }
+  broadcastUpdate({ status: 'downloading', progress: 0, message: null });
+  try {
+    await autoUpdater.downloadUpdate();
+  } catch (error) {
+    broadcastUpdate({ status: 'error', message: friendlyUpdateError(error) });
+  }
+  return updateSnapshot();
+}
+
+function installUpdate() {
+  if (!autoUpdater || !updateSupport().supported || updateState.status !== 'downloaded') return false;
+  quitting = true;
+  setImmediate(() => {
+    try {
+      autoUpdater.quitAndInstall(false, true);
+    } catch (error) {
+      quitting = false;
+      broadcastUpdate({ status: 'error', message: friendlyUpdateError(error) });
+    }
+  });
+  return true;
+}
+
+function setupAutoUpdater() {
+  if (!autoUpdater || updaterConfigured) return;
+  updaterConfigured = true;
+  autoUpdater.logger = null;
+  autoUpdater.autoDownload = Boolean(settings.updates?.autoDownload);
+  autoUpdater.autoInstallOnAppQuit = true;
+  autoUpdater.allowPrerelease = false;
+  autoUpdater.allowDowngrade = false;
+  if (isDev && devUpdatesAvailable) autoUpdater.forceDevUpdateConfig = true;
+
+  autoUpdater.on('checking-for-update', () => {
+    broadcastUpdate({ status: 'checking', message: 'Checking GitHub Releases…' });
+  });
+  autoUpdater.on('update-available', (info = {}) => {
+    broadcastUpdate({
+      status: 'available',
+      version: info.version || null,
+      releaseName: info.releaseName || null,
+      releaseDate: info.releaseDate || null,
+      progress: 0,
+      message: null
+    });
+    notifyUpdate('SnapX Pro update available', `Version ${info.version || 'new'} is ready to download.`);
+  });
+  autoUpdater.on('update-not-available', (info = {}) => {
+    broadcastUpdate({
+      status: 'not-available',
+      version: info.version || app.getVersion(),
+      progress: 0,
+      message: null,
+      lastChecked: new Date().toISOString()
+    });
+  });
+  autoUpdater.on('download-progress', (progress = {}) => {
+    broadcastUpdate({
+      status: 'downloading',
+      progress: Math.max(0, Math.min(100, Math.round(progress.percent || 0))),
+      transferred: progress.transferred || 0,
+      total: progress.total || 0,
+      bytesPerSecond: progress.bytesPerSecond || 0,
+      message: null
+    });
+  });
+  autoUpdater.on('update-downloaded', (info = {}) => {
+    broadcastUpdate({
+      status: 'downloaded',
+      version: info.version || updateState.version,
+      progress: 100,
+      message: null,
+      lastChecked: new Date().toISOString()
+    });
+    notifyUpdate('Update ready to install', `Restart SnapX Pro to finish updating to ${info.version || 'the latest version'}.`);
+  });
+  autoUpdater.on('error', (error) => {
+    broadcastUpdate({
+      status: 'error',
+      message: friendlyUpdateError(error),
+      lastChecked: new Date().toISOString()
+    });
+  });
+
+  if (settings.updates?.autoCheck !== false && updateCanCheck()) {
+    scheduleUpdateChecks();
+  }
 }
 
 function encryptSecret(value) {
@@ -1199,6 +1456,7 @@ function setupIpc() {
       }
     }
     if (patch && Object.prototype.hasOwnProperty.call(patch, 'shortcuts')) registerShortcuts();
+    if (patch && Object.prototype.hasOwnProperty.call(patch, 'updates')) applyUpdateSettings();
     if (patch && Object.prototype.hasOwnProperty.call(patch, 'floatingToolbar')) {
       toggleFloatingToolbar(Boolean(settings.floatingToolbar));
     }
@@ -1280,6 +1538,11 @@ function setupIpc() {
     return true;
   });
 
+  ipcMain.handle('update:status', () => updateSnapshot());
+  ipcMain.handle('update:check', () => checkForUpdates(true));
+  ipcMain.handle('update:download', () => downloadUpdate());
+  ipcMain.handle('update:install', () => installUpdate());
+
   ipcMain.on('overlay:selection', (_event, payload) => {
     finishOverlay(payload && payload.dataUrl ? payload : null);
   });
@@ -1341,6 +1604,7 @@ app.whenReady().then(async () => {
   createMainWindow();
   createTray();
   registerShortcuts();
+  setupAutoUpdater();
 
   if (process.argv.includes('--hidden') && settings.behavior?.minimizeToTray) {
     mainWindow.once('ready-to-show', () => mainWindow.hide());
@@ -1361,6 +1625,8 @@ app.on('window-all-closed', () => {
 
 app.on('before-quit', () => {
   quitting = true;
+  if (updateCheckTimer) clearInterval(updateCheckTimer);
+  if (updateStartupTimer) clearTimeout(updateStartupTimer);
   globalShortcut.unregisterAll();
 });
 
@@ -1368,9 +1634,24 @@ app.on('will-quit', () => {
   globalShortcut.unregisterAll();
 });
 
+let reportingFatal = false;
 process.on('uncaughtException', (error) => {
-  console.error('[SnapX] Uncaught exception:', error);
+  if (reportingFatal) return;
+  reportingFatal = true;
+  try {
+    console.error('[SnapX] Uncaught exception:', error);
+  } catch {
+    /* stdout may be unavailable in a packaged build */
+  }
+  reportingFatal = false;
 });
 process.on('unhandledRejection', (error) => {
-  console.error('[SnapX] Unhandled rejection:', error);
+  if (reportingFatal) return;
+  reportingFatal = true;
+  try {
+    console.error('[SnapX] Unhandled rejection:', error);
+  } catch {
+    /* stdout may be unavailable in a packaged build */
+  }
+  reportingFatal = false;
 });

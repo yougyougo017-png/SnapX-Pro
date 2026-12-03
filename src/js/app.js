@@ -279,7 +279,31 @@ async function bindMainEvents() {
     }
   });
   window.snapx?.events.onNavigate?.((page) => {
-    if (ROUTES[page]) navigate(page);
+    if (typeof page === 'string' && page.startsWith('settings:')) {
+      navigate('settings', { section: page.slice('settings:'.length) });
+    } else if (ROUTES[page]) {
+      navigate(page);
+    }
+  });
+  window.snapx?.updates?.onStatus?.((update) => {
+    if (!update) return;
+    if (update.status === 'available' && update.version) {
+      toast(`SnapX Pro ${update.version} is available`, {
+        type: 'info',
+        detail: 'A new build is ready to download.',
+        action: 'Open',
+        duration: 7000,
+        onAction: () => navigate('settings', { section: 'about' })
+      });
+    } else if (update.status === 'downloaded') {
+      toast('Update ready to install', {
+        type: 'success',
+        detail: 'Restart SnapX Pro to finish updating.',
+        action: 'Open',
+        duration: 9000,
+        onAction: () => navigate('settings', { section: 'about' })
+      });
+    }
   });
   window.snapx?.events.onSettingsChanged?.((raw) => {
     state.settings = normalizeSettings(raw || {});

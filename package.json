@@ -1,6 +1,6 @@
 {
   "name": "snapx-pro",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "SnapX Pro — Capture everything. Miss nothing.",
   "main": "electron/main.js",
   "author": "SnapX Labs",
@@ -11,8 +11,8 @@
     "dev": "electron . --dev",
     "pack": "electron-builder --dir",
     "dist": "electron-builder",
-    "dist:win": "electron-builder --win nsis portable",
-    "dist:mac": "electron-builder --mac dmg zip --x64 --arm64",
+    "dist:win": "electron-builder --win nsis portable --publish never",
+    "dist:mac": "electron-builder --mac dmg zip --x64 --arm64 --publish never",
     "check": "node scripts/check-syntax.js",
     "icon": "node scripts/generate-icon.js"
   },
@@ -58,7 +58,7 @@
         }
       ],
       "icon": "build/icon.ico",
-      "artifactName": "${productName}-${version}-${arch}.${ext}"
+      "artifactName": "${name}-${version}-${arch}.${ext}"
     },
     "nsis": {
       "oneClick": false,
@@ -69,10 +69,10 @@
       "installerIcon": "build/icon.ico",
       "uninstallerIcon": "build/icon.ico",
       "deleteAppDataOnUninstall": false,
-      "artifactName": "${productName}-Setup-${version}-${arch}.${ext}"
+      "artifactName": "${name}-Setup-${version}-${arch}.${ext}"
     },
     "portable": {
-      "artifactName": "${productName}-Portable-${version}-${arch}.${ext}"
+      "artifactName": "${name}-Portable-${version}-${arch}.${ext}"
     },
     "mac": {
       "target": [
@@ -93,7 +93,7 @@
       ],
       "category": "public.app-category.productivity",
       "icon": "build/icon.png",
-      "artifactName": "${productName}-${version}-${arch}.${ext}",
+      "artifactName": "${name}-${version}-${arch}.${ext}",
       "hardenedRuntime": true,
       "gatekeeperAssess": false,
       "extendInfo": {
@@ -122,6 +122,13 @@
         }
       ]
     },
-    "publish": null
+    "publish": {
+      "provider": "github",
+      "owner": "yougyougo017-png",
+      "repo": "SnapX-Pro"
+    }
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11"
   }
 }
