@@ -27,6 +27,14 @@ const crypto = require('node:crypto');
 const { pathToFileURL } = require('node:url');
 const QRCode = require('qrcode');
 
+let uIOhook = null;
+let UiohookKey = null;
+try {
+  ({ uIOhook, UiohookKey } = require('uiohook-napi'));
+} catch (error) {
+  console.warn('[SnapX] Global input capture is unavailable:', error.message);
+}
+
 let autoUpdater = null;
 try {
   ({ autoUpdater } = require('electron-updater'));
@@ -84,6 +92,10 @@ let secrets = {};
 let gallery = { items: [] };
 let overlaySession = null;
 let recordingDisplayId = null;
+let inputHookActive = false;
+let inputHookStarted = false;
+let inputHookListenersReady = false;
+let inputHookKeyLabels = null;
 
 const updateState = {
   status: 'idle',
@@ -173,11 +185,23 @@ function readJsonSync(file, fallback) {
   }
 }
 
-async function writeJson(file, value) {
-  await fsp.mkdir(path.dirname(file), { recursive: true });
-  const tmp = `${file}.tmp`;
-  await fsp.writeFile(tmp, JSON.stringify(value, null, 2), 'utf8');
-  await fsp.rename(tmp, file);
+const writeQueues = new Map();
+let writeJsonCounter = 0;
+
+function writeJson(file, value) {
+  // Serialize writes per file. Concurrent updates previously shared one .tmp
+  // file, so the second rename could fail with ENOENT or save out of order.
+  const previous = writeQueues.get(file) || Promise.resolve();
+  const next = previous.catch(() => {}).then(async () => {
+    await fsp.mkdir(path.dirname(file), { recursive: true });
+    const tmp = `${file}.${process.pid}.${++writeJsonCounter}.tmp`;
+    await fsp.writeFile(tmp, JSON.stringify(value, null, 2), 'utf8');
+    await fsp.rename(tmp, file);
+  }).finally(() => {
+    if (writeQueues.get(file) === next) writeQueues.delete(file);
+  });
+  writeQueues.set(file, next);
+  return next;
 }
 
 function ensureDirectories() {
@@ -1484,11 +1508,20 @@ async function runAiAnalysis({ action, imageDataUrl, prompt, model }) {
   }
 }
 
-async function saveRecording({ dataUrl, extension = 'webm', title = 'SnapX recording' }) {
+async function saveRecording({ dataUrl, extension = 'webm', title = 'SnapX recording', chapters = [], duration = 0 }) {
   const match = /^data:(video\/webm|image\/gif|image\/png)(?:;[^;]*)*;base64,([\s\S]+)$/.exec(String(dataUrl || ''));
   if (!match) throw new Error('Unsupported recording data.');
   const ext = String(extension || (match[1] === 'image/gif' ? 'gif' : 'webm')).replace(/[^a-z0-9]/gi, '').toLowerCase();
   const buffer = Buffer.from(match[2], 'base64');
+  const safeChapters = Array.isArray(chapters)
+    ? chapters
+      .map((chapter) => ({
+        t: Math.max(0, Math.round(Number(chapter?.t) || 0)),
+        label: String(chapter?.label || '').trim().slice(0, 80)
+      }))
+      .filter((chapter) => chapter.label)
+      .slice(0, 200)
+    : [];
   if (ext === 'gif') {
     const item = await addGalleryItem({
       dataUrl: `data:image/gif;base64,${match[2]}`,
@@ -1503,15 +1536,25 @@ async function saveRecording({ dataUrl, extension = 'webm', title = 'SnapX recor
   const fileName = `snapx-${new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14)}.${ext || 'webm'}`;
   const filePath = path.join(recordingsDir, fileName);
   await fsp.writeFile(filePath, buffer);
+  let chaptersPath = null;
+  if (safeChapters.length) {
+    chaptersPath = filePath.replace(/\.[^.]+$/, '.chapters.json');
+    await fsp.writeFile(chaptersPath, JSON.stringify({
+      file: fileName,
+      title,
+      duration: Math.max(0, Math.round(Number(duration) || 0)),
+      chapters: safeChapters
+    }, null, 2), 'utf8');
+  }
   if (Notification.isSupported() && settings.behavior?.notify) {
     const notification = new Notification({
       title: 'Recording saved',
-      body: `SnapX Pro saved ${fileName} to Videos.`
+      body: `SnapX Pro saved ${fileName} to Videos${safeChapters.length ? ` with ${safeChapters.length} chapters` : ''}.`
     });
     notification.on('click', () => shell.showItemInFolder(filePath));
     notification.show();
   }
-  return { filePath, kind: 'video' };
+  return { filePath, chaptersPath, chapters: safeChapters, kind: 'video' };
 }
 
 function registerShortcuts() {
@@ -2074,6 +2117,22 @@ function setupIpc() {
     recordingDisplayId = displayId;
     return true;
   });
+  ipcMain.handle('recording:display-info', () => {
+    const display = getRecordingDisplay();
+    return {
+      id: display.id,
+      bounds: display.bounds,
+      workArea: display.workArea,
+      size: display.size,
+      scaleFactor: display.scaleFactor,
+      rotation: display.rotation
+    };
+  });
+  ipcMain.handle('recording:input-start', () => startInputHook());
+  ipcMain.handle('recording:input-stop', () => {
+    stopInputHook();
+    return true;
+  });
   ipcMain.handle('recording:save', (_event, payload) => saveRecording(payload));
 
   ipcMain.handle('dialog:open-image', async () => {
@@ -2169,6 +2228,132 @@ function setupIpc() {
   });
 }
 
+function getRecordingDisplay() {
+  const displays = screen.getAllDisplays();
+  return displays.find((display) => String(display.id) === String(recordingDisplayId)) || screen.getPrimaryDisplay();
+}
+
+function sendInputEvent(payload) {
+  if (!inputHookActive || !mainWindow || mainWindow.isDestroyed()) return;
+  mainWindow.webContents.send('recording:input', payload);
+}
+
+function getKeyLabelMap() {
+  if (inputHookKeyLabels || !UiohookKey) return inputHookKeyLabels;
+  const overrides = {
+    Escape: 'Esc',
+    CapsLock: 'Caps',
+    Shift: 'Shift',
+    ShiftRight: 'Shift',
+    Ctrl: 'Ctrl',
+    CtrlRight: 'Ctrl',
+    Alt: 'Alt',
+    AltRight: 'Alt',
+    Meta: isMac ? 'Cmd' : 'Win',
+    MetaRight: isMac ? 'Cmd' : 'Win',
+    ArrowLeft: '←',
+    ArrowUp: '↑',
+    ArrowRight: '→',
+    ArrowDown: '↓',
+    PageUp: 'PgUp',
+    PageDown: 'PgDn',
+    Insert: 'Ins',
+    Delete: 'Del',
+    Semicolon: ';',
+    Equal: '=',
+    Comma: ',',
+    Minus: '-',
+    Period: '.',
+    Slash: '/',
+    Backquote: '`',
+    BracketLeft: '[',
+    Backslash: '\\',
+    BracketRight: ']',
+    Quote: "'",
+    NumpadMultiply: 'Num *',
+    NumpadAdd: 'Num +',
+    NumpadSubtract: 'Num −',
+    NumpadDecimal: 'Num .',
+    NumpadDivide: 'Num /',
+    NumpadEnter: 'Num Enter',
+    PrintScreen: 'PrtSc',
+    ScrollLock: 'ScrLk',
+    NumLock: 'NumLk'
+  };
+  const map = new Map();
+  for (const [name, code] of Object.entries(UiohookKey)) {
+    if (/^\d+$/.test(name)) continue;
+    let label = overrides[name] || name;
+    if (/^Numpad\d$/.test(name)) label = name.replace('Numpad', 'Num ');
+    map.set(code, label);
+  }
+  inputHookKeyLabels = map;
+  return map;
+}
+
+function ensureInputHookListeners() {
+  if (inputHookListenersReady || !uIOhook) return;
+  uIOhook.on('mousedown', (event) => {
+    if (!inputHookActive) return;
+    const point = screen.getCursorScreenPoint();
+    sendInputEvent({
+      type: 'click',
+      x: point.x,
+      y: point.y,
+      button: event.button,
+      clicks: event.clicks
+    });
+  });
+  uIOhook.on('keydown', (event) => {
+    if (!inputHookActive) return;
+    const label = getKeyLabelMap()?.get(event.keycode);
+    if (!label) return;
+    const modifiers = [];
+    if (event.ctrlKey) modifiers.push('Ctrl');
+    if (event.altKey) modifiers.push('Alt');
+    if (event.shiftKey) modifiers.push('Shift');
+    if (event.metaKey) modifiers.push(isMac ? 'Cmd' : 'Win');
+    const isModifier = ['Ctrl', 'Alt', 'Shift', 'Cmd', 'Win'].includes(label);
+    if (isModifier) return;
+    sendInputEvent({
+      type: 'key',
+      label: modifiers.length ? [...modifiers, label].join(' + ') : label,
+      keycode: event.keycode
+    });
+  });
+  inputHookListenersReady = true;
+}
+
+function startInputHook() {
+  if (!uIOhook) return { ok: false, reason: 'unavailable' };
+  if (isMac && !systemPreferences.isTrustedAccessibilityClient(false)) {
+    systemPreferences.isTrustedAccessibilityClient(true);
+    return { ok: false, reason: 'accessibility' };
+  }
+  ensureInputHookListeners();
+  try {
+    if (!inputHookStarted) {
+      uIOhook.start();
+      inputHookStarted = true;
+    }
+    inputHookActive = true;
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, reason: 'failed', message: error.message };
+  }
+}
+
+function stopInputHook() {
+  inputHookActive = false;
+  if (!inputHookStarted || !uIOhook) return;
+  try {
+    uIOhook.stop();
+  } catch {
+    /* ignore */
+  }
+  inputHookStarted = false;
+}
+
 function setupMediaHandler() {
   session.defaultSession.setDisplayMediaRequestHandler(async (request, callback) => {
     try {
@@ -2187,7 +2372,10 @@ function setupMediaHandler() {
         callback({});
         return;
       }
-      callback({ video: source });
+      callback({
+        video: source,
+        ...(request.audioRequested ? { audio: 'loopback' } : {})
+      });
     } catch {
       callback({});
     }
@@ -2229,6 +2417,7 @@ app.on('window-all-closed', () => {
 
 app.on('before-quit', () => {
   quitting = true;
+  stopInputHook();
   if (updateCheckTimer) clearInterval(updateCheckTimer);
   if (updateStartupTimer) clearTimeout(updateStartupTimer);
   globalShortcut.unregisterAll();

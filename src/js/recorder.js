@@ -2,7 +2,6 @@ import {
   openModal,
   toast,
   escapeHtml,
-  setBusy,
   formatBytes,
   confirmDialog,
   downloadDataUrl,
@@ -20,14 +19,27 @@ function formatDuration(ms) {
   return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}.${tenths}`;
 }
 
-function supportedMime() {
-  const candidates = [
-    'video/webm;codecs=vp9,opus',
-    'video/webm;codecs=vp9',
-    'video/webm;codecs=vp8,opus',
-    'video/webm;codecs=vp8',
-    'video/webm'
-  ];
+function formatChapterTime(ms) {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  const minutes = Math.floor(total / 60);
+  const seconds = total % 60;
+  return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+}
+
+function supportedMime(hasAudio) {
+  const candidates = hasAudio
+    ? [
+      'video/webm;codecs=vp9,opus',
+      'video/webm;codecs=vp8,opus',
+      'video/webm;codecs=vp9',
+      'video/webm;codecs=vp8',
+      'video/webm'
+    ]
+    : [
+      'video/webm;codecs=vp9',
+      'video/webm;codecs=vp8',
+      'video/webm'
+    ];
   return candidates.find((mime) => window.MediaRecorder?.isTypeSupported(mime)) || 'video/webm';
 }
 
@@ -45,6 +57,26 @@ function blobToDataUrl(blob) {
   });
 }
 
+function roundRectPath(ctx, x, y, width, height, radius) {
+  const r = Math.max(0, Math.min(radius, width / 2, height / 2));
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + width - r, y);
+  ctx.quadraticCurveTo(x + width, y, x + width, y + r);
+  ctx.lineTo(x + width, y + height - r);
+  ctx.quadraticCurveTo(x + width, y + height, x + width - r, y + height);
+  ctx.lineTo(x + r, y + height);
+  ctx.quadraticCurveTo(x, y + height, x, y + height - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+}
+
+function readNumber(key, fallback) {
+  const value = Number(localStorage.getItem(key));
+  return Number.isFinite(value) ? value : fallback;
+}
+
 export async function openRecorder(ctx, initialMode = 'video') {
   let displays = [];
   try {
@@ -60,12 +92,19 @@ export async function openRecorder(ctx, initialMode = 'video') {
   let mode = initialMode === 'gif' ? 'gif' : 'video';
   let stream = null;
   let micStream = null;
+  let webcamStream = null;
   let recordStream = null;
+  let compositeStream = null;
+  let compositeCanvas = null;
+  let compositeContext = null;
+  let compositeActive = false;
+  let compositeTimer = null;
   let recorder = null;
   let chunks = [];
   let gifFrames = [];
   let gifTimer = null;
   let timer = null;
+  let meterTimer = null;
   let startedAt = 0;
   let pausedAt = 0;
   let pausedTotal = 0;
@@ -78,9 +117,40 @@ export async function openRecorder(ctx, initialMode = 'video') {
   let sourceWidth = 0;
   let sourceHeight = 0;
   let savedResult = null;
+  let displayInfo = null;
+  let inputUnsubscribe = null;
+  let audioContext = null;
+  let audioDestination = null;
+  let micGainNode = null;
+  let systemGainNode = null;
+  let micAnalyser = null;
+  let systemAnalyser = null;
+  let clickBursts = [];
+  let keystrokes = [];
+  let chapters = [];
+  let webcamVideo = null;
+
   let micPreferred = localStorage.getItem('snapx.micEnabled') === 'true';
+  let systemPreferred = localStorage.getItem('snapx.systemAudioEnabled') === 'true';
+  let noisePreferred = localStorage.getItem('snapx.noiseSuppression') !== 'false';
+  let webcamPreferred = localStorage.getItem('snapx.webcamEnabled') === 'true';
+  let webcamPosition = localStorage.getItem('snapx.webcamPosition') || 'br';
+  let webcamSize = readNumber('snapx.webcamSize', 22);
+  let webcamShape = localStorage.getItem('snapx.webcamShape') || 'circle';
+  let webcamMirror = localStorage.getItem('snapx.webcamMirror') !== 'false';
+  let webcamDeviceId = localStorage.getItem('snapx.webcamDevice') || '';
+  let clickPreferred = localStorage.getItem('snapx.clickEffects') === 'true';
+  let keysPreferred = localStorage.getItem('snapx.keystrokeDisplay') === 'true';
+  let micGain = readNumber('snapx.micGain', 100);
+  let systemGain = readNumber('snapx.systemGain', 100);
+  webcamSize = Math.max(12, Math.min(36, Math.round(webcamSize)));
+  if (!['br', 'bl', 'tr', 'tl'].includes(webcamPosition)) webcamPosition = 'br';
+  if (!['circle', 'rounded'].includes(webcamShape)) webcamShape = 'circle';
+  micGain = Math.max(0, Math.min(200, Math.round(micGain)));
+  systemGain = Math.max(0, Math.min(200, Math.round(systemGain)));
 
   const VIDEO_FPS_OPTIONS = [
+    ['120', '120 fps · Extreme'],
     ['60', '60 fps · Ultra smooth'],
     ['30', '30 fps · Smooth'],
     ['24', '24 fps · Cinematic']
@@ -99,13 +169,14 @@ export async function openRecorder(ctx, initialMode = 'video') {
   const modal = openModal({
     title: initialMode === 'gif' ? 'Record a GIF' : 'Record your screen',
     subtitle: 'Crisp, local-first recording. Nothing leaves your device.',
-    size: 'lg',
+    size: 'xl',
     className: 'recorder-modal',
     dismissible: true,
     content: `
       <div class="recorder-layout">
-        <div class="recorder-stage">
+        <div class="recorder-stage" data-recorder-stage>
           <video class="recorder-video" autoplay muted playsinline></video>
+          <video class="recorder-webcam-preview" data-recorder-webcam-preview autoplay muted playsinline hidden></video>
           <div class="recorder-placeholder" data-recorder-placeholder>
             <div class="recorder-placeholder-orb">${icon('video', 26)}</div>
             <b>Ready when you are</b>
@@ -141,20 +212,115 @@ export async function openRecorder(ctx, initialMode = 'video') {
               <select class="select" data-recorder-quality></select>
             </div>
           </div>
-          <button class="recorder-toggle ${micPreferred ? 'on' : ''}" data-recorder-mic type="button" aria-pressed="${micPreferred ? 'true' : 'false'}">
-            <span class="recorder-toggle-icon">${icon('mic', 14)}</span>
-            <span><b>Microphone</b><small>Add your voice to video recordings</small></span>
-            <span class="switch toggle" aria-hidden="true"></span>
-          </button>
+
+          <details class="recorder-studio" open>
+            <summary>${icon('sliders', 13)} Studio controls <span class="badge accent">NEW</span></summary>
+            <div class="recorder-studio-body">
+              <div class="recorder-section-label">Webcam overlay</div>
+              <button class="recorder-toggle compact ${webcamPreferred ? 'on' : ''}" data-recorder-webcam type="button" aria-pressed="${webcamPreferred ? 'true' : 'false'}">
+                <span class="recorder-toggle-icon">${icon('camera', 14)}</span>
+                <span><b>Webcam overlay</b><small>Bubble your camera into the recording</small></span>
+                <span class="switch toggle" aria-hidden="true"></span>
+              </button>
+              <div class="recorder-webcam-options" data-webcam-options ${webcamPreferred ? '' : 'hidden'}>
+                <select class="select" data-recorder-camera aria-label="Camera">
+                  <option value="">Default camera</option>
+                </select>
+                <div class="recorder-form-row">
+                  <select class="select" data-recorder-webcam-position aria-label="Webcam position">
+                    <option value="br" ${webcamPosition === 'br' ? 'selected' : ''}>Bottom right</option>
+                    <option value="bl" ${webcamPosition === 'bl' ? 'selected' : ''}>Bottom left</option>
+                    <option value="tr" ${webcamPosition === 'tr' ? 'selected' : ''}>Top right</option>
+                    <option value="tl" ${webcamPosition === 'tl' ? 'selected' : ''}>Top left</option>
+                  </select>
+                  <select class="select" data-recorder-webcam-shape aria-label="Webcam shape">
+                    <option value="circle" ${webcamShape === 'circle' ? 'selected' : ''}>Circle</option>
+                    <option value="rounded" ${webcamShape === 'rounded' ? 'selected' : ''}>Rounded</option>
+                  </select>
+                </div>
+                <label class="recorder-range-row">
+                  <span>Size</span>
+                  <input class="slider" type="range" min="12" max="36" step="1" value="${webcamSize}" data-recorder-webcam-size>
+                  <b data-webcam-size-label>${webcamSize}%</b>
+                </label>
+                <button class="recorder-mini-toggle ${webcamMirror ? 'on' : ''}" data-recorder-webcam-mirror type="button" aria-pressed="${webcamMirror ? 'true' : 'false'}">${icon('rotate', 11)} Mirror camera</button>
+              </div>
+
+              <div class="recorder-section-label">Audio mixer</div>
+              <div class="recorder-audio-row">
+                <div class="recorder-audio-head">
+                  <span class="recorder-toggle-icon">${icon('mic', 14)}</span>
+                  <div class="recorder-audio-copy"><b>Microphone</b><small data-audio-mic-status>Off</small></div>
+                  <button class="toggle ${micPreferred ? 'on' : ''}" data-recorder-mic type="button" aria-label="Microphone" aria-pressed="${micPreferred ? 'true' : 'false'}"></button>
+                </div>
+                <div class="recorder-audio-controls">
+                  <input class="slider recorder-gain" type="range" min="0" max="200" step="5" value="${micGain}" data-audio-mic-gain aria-label="Microphone volume">
+                  <div class="recorder-meter"><i data-audio-mic-meter></i></div>
+                </div>
+              </div>
+              <div class="recorder-audio-row">
+                <div class="recorder-audio-head">
+                  <span class="recorder-toggle-icon">${icon('volume', 14)}</span>
+                  <div class="recorder-audio-copy"><b>System audio</b><small data-audio-system-status>Off</small></div>
+                  <button class="toggle ${systemPreferred ? 'on' : ''}" data-recorder-system type="button" aria-label="System audio" aria-pressed="${systemPreferred ? 'true' : 'false'}"></button>
+                </div>
+                <div class="recorder-audio-controls">
+                  <input class="slider recorder-gain" type="range" min="0" max="200" step="5" value="${systemGain}" data-audio-system-gain aria-label="System audio volume">
+                  <div class="recorder-meter"><i data-audio-system-meter></i></div>
+                </div>
+              </div>
+              <button class="recorder-toggle compact ${noisePreferred ? 'on' : ''}" data-recorder-noise type="button" aria-pressed="${noisePreferred ? 'true' : 'false'}">
+                <span class="recorder-toggle-icon">${icon('sparkle', 14)}</span>
+                <span><b>Noise suppression</b><small>Clean up microphone hiss and room tone</small></span>
+                <span class="switch toggle" aria-hidden="true"></span>
+              </button>
+
+              <div class="recorder-section-label">Input effects</div>
+              <button class="recorder-toggle compact ${clickPreferred ? 'on' : ''}" data-recorder-clicks type="button" aria-pressed="${clickPreferred ? 'true' : 'false'}">
+                <span class="recorder-toggle-icon">${icon('mouse', 14)}</span>
+                <span><b>Mouse click effects</b><small>Show a ripple wherever you click</small></span>
+                <span class="switch toggle" aria-hidden="true"></span>
+              </button>
+              <button class="recorder-toggle compact ${keysPreferred ? 'on' : ''}" data-recorder-keys type="button" aria-pressed="${keysPreferred ? 'true' : 'false'}">
+                <span class="recorder-toggle-icon">${icon('keyboard', 14)}</span>
+                <span><b>Keystroke display</b><small>Show shortcuts as you type them</small></span>
+                <span class="switch toggle" aria-hidden="true"></span>
+              </button>
+              <div class="recorder-note">${icon('lock', 12)} Global clicks and keys are captured only while recording, only when these effects are on, and never leave this device.</div>
+
+              <div class="recorder-section-label">Output</div>
+              <button class="recorder-toggle compact" data-recorder-virtual-camera type="button" disabled aria-disabled="true">
+                <span class="recorder-toggle-icon">${icon('virtualCamera', 14)}</span>
+                <span><b>Virtual camera <span class="badge">Driver required</span></b><small>Use SnapX as a camera in meeting apps</small></span>
+                <span class="switch toggle" aria-hidden="true"></span>
+              </button>
+              <div class="recorder-note">A true virtual camera needs a signed system camera driver, which SnapX does not install. Share your screen or window in Zoom, Meet, or Teams for now.</div>
+            </div>
+          </details>
+
+          <div class="recorder-chapters" data-recorder-chapters>
+            <div class="recorder-chapters-head">
+              <span>${icon('bookmark', 12)} Chapters</span>
+              <span class="pill" data-chapter-count>0</span>
+            </div>
+            <div class="recorder-chapter-form">
+              <input class="input" data-chapter-name placeholder="Name this chapter…" maxlength="48" autocomplete="off">
+              <button class="btn btn-secondary btn-sm" data-chapter-add type="button" disabled>Add</button>
+            </div>
+            <div class="recorder-chapter-list" data-chapter-list><span class="recorder-empty">No chapters yet</span></div>
+          </div>
+
           <div class="recorder-summary">
             <div><span>Format</span><b data-recorder-format>WebM · VP9</b></div>
             <div><span>Audio</span><b data-recorder-audio>Microphone off</b></div>
+            <div><span>Effects</span><b data-recorder-effects>Clean frame</b></div>
             <div><span>Quality</span><b data-recorder-quality-label>High · local</b></div>
           </div>
           <div class="recorder-actions">
             <button class="btn btn-primary btn-lg btn-block" data-recorder-start type="button">${icon('record', 16)} Start recording</button>
             <div class="recorder-stop-row">
               <button class="btn btn-secondary btn-lg" data-recorder-pause type="button" hidden>${icon('pause', 15)} Pause</button>
+              <button class="btn btn-secondary btn-lg" data-recorder-chapter-quick type="button" hidden>${icon('bookmark', 15)} Chapter</button>
               <button class="btn btn-danger btn-lg" data-recorder-stop type="button" hidden>${icon('stop', 15)} Stop &amp; save</button>
             </div>
             <button class="btn btn-secondary btn-block" data-recorder-cancel type="button">Cancel</button>
@@ -165,13 +331,16 @@ export async function openRecorder(ctx, initialMode = 'video') {
     `,
     onClose: async () => {
       if (recording) {
-        stopRecording(false);
-        cleanupStream();
+        await stopRecording(false);
       }
+      cleanupStream();
+      stopWebcamStream();
     }
   });
 
+  const stage = modal.modal.querySelector('[data-recorder-stage]');
   const videoEl = modal.modal.querySelector('.recorder-video');
+  const webcamPreview = modal.modal.querySelector('[data-recorder-webcam-preview]');
   const placeholder = modal.modal.querySelector('[data-recorder-placeholder]');
   const live = modal.modal.querySelector('[data-recorder-live]');
   const timerEl = modal.modal.querySelector('[data-recorder-timer]');
@@ -179,16 +348,49 @@ export async function openRecorder(ctx, initialMode = 'video') {
   const startBtn = modal.modal.querySelector('[data-recorder-start]');
   const stopBtn = modal.modal.querySelector('[data-recorder-stop]');
   const pauseBtn = modal.modal.querySelector('[data-recorder-pause]');
+  const chapterQuickBtn = modal.modal.querySelector('[data-recorder-chapter-quick]');
   const cancelBtn = modal.modal.querySelector('[data-recorder-cancel]');
   const pausedEl = modal.modal.querySelector('[data-recorder-paused]');
   const formatEl = modal.modal.querySelector('[data-recorder-format]');
   const audioEl = modal.modal.querySelector('[data-recorder-audio]');
+  const effectsEl = modal.modal.querySelector('[data-recorder-effects]');
   const qualityLabelEl = modal.modal.querySelector('[data-recorder-quality-label]');
   const displaySelect = modal.modal.querySelector('[data-recorder-display]');
   const fpsSelect = modal.modal.querySelector('[data-recorder-fps]');
   const qualitySelect = modal.modal.querySelector('[data-recorder-quality]');
   const micToggle = modal.modal.querySelector('[data-recorder-mic]');
+  const systemToggle = modal.modal.querySelector('[data-recorder-system]');
+  const noiseToggle = modal.modal.querySelector('[data-recorder-noise]');
+  const webcamToggle = modal.modal.querySelector('[data-recorder-webcam]');
+  const webcamOptions = modal.modal.querySelector('[data-webcam-options]');
+  const cameraSelect = modal.modal.querySelector('[data-recorder-camera]');
+  const webcamPositionSelect = modal.modal.querySelector('[data-recorder-webcam-position]');
+  const webcamShapeSelect = modal.modal.querySelector('[data-recorder-webcam-shape]');
+  const webcamSizeSlider = modal.modal.querySelector('[data-recorder-webcam-size]');
+  const webcamSizeLabel = modal.modal.querySelector('[data-webcam-size-label]');
+  const webcamMirrorToggle = modal.modal.querySelector('[data-recorder-webcam-mirror]');
+  const clickToggle = modal.modal.querySelector('[data-recorder-clicks]');
+  const keysToggle = modal.modal.querySelector('[data-recorder-keys]');
+  const micStatus = modal.modal.querySelector('[data-audio-mic-status]');
+  const systemStatus = modal.modal.querySelector('[data-audio-system-status]');
+  const micGainSlider = modal.modal.querySelector('[data-audio-mic-gain]');
+  const systemGainSlider = modal.modal.querySelector('[data-audio-system-gain]');
+  const micMeter = modal.modal.querySelector('[data-audio-mic-meter]');
+  const systemMeter = modal.modal.querySelector('[data-audio-system-meter]');
+  const chaptersSection = modal.modal.querySelector('[data-recorder-chapters]');
+  const chapterName = modal.modal.querySelector('[data-chapter-name]');
+  const chapterAddBtn = modal.modal.querySelector('[data-chapter-add]');
+  const chapterList = modal.modal.querySelector('[data-chapter-list]');
+  const chapterCount = modal.modal.querySelector('[data-chapter-count]');
   const modeSwitch = modal.modal.querySelector('[data-recorder-mode]');
+
+  webcamVideo = document.createElement('video');
+  webcamVideo.autoplay = true;
+  webcamVideo.muted = true;
+  webcamVideo.playsInline = true;
+  webcamVideo.setAttribute('aria-hidden', 'true');
+  webcamVideo.style.cssText = 'position:fixed;left:-9999px;top:-9999px;width:2px;height:2px;opacity:0;pointer-events:none;';
+  document.body.appendChild(webcamVideo);
 
   function fillSelect(select, options, preferred) {
     select.innerHTML = options.map(([value, label]) => `<option value="${value}" ${value === preferred ? 'selected' : ''}>${label}</option>`).join('');
@@ -196,7 +398,7 @@ export async function openRecorder(ctx, initialMode = 'video') {
 
   function applyModeOptions() {
     const gif = mode === 'gif';
-    fillSelect(fpsSelect, gif ? GIF_FPS_OPTIONS : VIDEO_FPS_OPTIONS, gif ? '12' : '30');
+    fillSelect(fpsSelect, gif ? GIF_FPS_OPTIONS : VIDEO_FPS_OPTIONS, gif ? '12' : '60');
     fillSelect(qualitySelect, gif
       ? [['large', 'Large · 1080 px'], ['medium', 'Medium · 760 px'], ['small', 'Small · 480 px']]
       : [['high', 'High · 12 Mbps'], ['balanced', 'Balanced · 7 Mbps'], ['small', 'Compact · 3.5 Mbps']],
@@ -204,12 +406,63 @@ export async function openRecorder(ctx, initialMode = 'video') {
     qualityLabelEl.textContent = gif ? GIF_QUALITY_LABELS[qualitySelect.value] : VIDEO_QUALITY_LABELS[qualitySelect.value];
   }
 
-  function updateMicSummary() {
+  function updateMicStatus() {
     micToggle.classList.toggle('on', micPreferred);
     micToggle.setAttribute('aria-pressed', String(micPreferred));
-    audioEl.textContent = mode === 'gif' ? 'Not used for GIF' : (micPreferred ? 'Microphone on' : 'Microphone off');
-    micToggle.disabled = mode === 'gif';
-    micToggle.classList.toggle('disabled', mode === 'gif');
+    micStatus.textContent = micPreferred ? `On · ${micGain}%` : 'Off';
+  }
+
+  function updateSystemStatus() {
+    systemToggle.classList.toggle('on', systemPreferred);
+    systemToggle.setAttribute('aria-pressed', String(systemPreferred));
+    systemStatus.textContent = systemPreferred ? `On · ${systemGain}%` : 'Off';
+  }
+
+  function updateAudioSummary() {
+    const parts = [];
+    if (micPreferred) parts.push('Mic');
+    if (systemPreferred) parts.push('System');
+    audioEl.textContent = mode === 'gif' ? 'Not used for GIF' : (parts.length ? parts.join(' + ') : 'No audio');
+  }
+
+  function updateEffectsSummary() {
+    if (mode === 'gif') {
+      effectsEl.textContent = webcamPreferred ? 'Webcam overlay' : 'Clean frame';
+      return;
+    }
+    const parts = [];
+    if (webcamPreferred) parts.push('Webcam');
+    if (clickPreferred) parts.push('Clicks');
+    if (keysPreferred) parts.push('Keys');
+    effectsEl.textContent = parts.length ? parts.join(' · ') : 'Clean frame';
+  }
+
+  function updateNoiseUI() {
+    noiseToggle.classList.toggle('on', noisePreferred);
+    noiseToggle.setAttribute('aria-pressed', String(noisePreferred));
+    noiseToggle.disabled = mode === 'gif' || recording;
+    noiseToggle.classList.toggle('disabled', mode === 'gif' || recording);
+  }
+
+  function updateWebcamUI() {
+    webcamToggle.classList.toggle('on', webcamPreferred);
+    webcamToggle.setAttribute('aria-pressed', String(webcamPreferred));
+    webcamOptions.hidden = !webcamPreferred;
+    webcamSizeLabel.textContent = `${webcamSize}%`;
+    webcamMirrorToggle.classList.toggle('on', webcamMirror);
+    webcamMirrorToggle.setAttribute('aria-pressed', String(webcamMirror));
+    webcamPreview.hidden = !webcamPreferred || recording;
+    updateWebcamPreviewStyle();
+    updateEffectsSummary();
+  }
+
+  function updateWebcamPreviewStyle() {
+    if (!webcamPreview || !stage) return;
+    const height = stage.clientHeight || 360;
+    const size = Math.round(height * (webcamSize / 100));
+    webcamPreview.style.width = `${size}px`;
+    webcamPreview.style.height = `${size}px`;
+    webcamPreview.className = `recorder-webcam-preview pos-${webcamPosition} shape-${webcamShape}${webcamMirror ? ' mirrored' : ''}`;
   }
 
   function setMode(next) {
@@ -218,47 +471,208 @@ export async function openRecorder(ctx, initialMode = 'video') {
     modal.modal.querySelectorAll('[data-recorder-mode] button').forEach((button) => button.classList.toggle('active', button.dataset.mode === mode));
     formatEl.textContent = mode === 'gif' ? 'Animated GIF' : 'WebM · VP9';
     applyModeOptions();
-    updateMicSummary();
+    updateMicStatus();
+    updateSystemStatus();
+    updateAudioSummary();
+    updateNoiseUI();
+    updateEffectsSummary();
+    chaptersSection.hidden = mode === 'gif';
+    clickToggle.disabled = mode === 'gif';
+    keysToggle.disabled = mode === 'gif';
+    clickToggle.classList.toggle('disabled', mode === 'gif');
+    keysToggle.classList.toggle('disabled', mode === 'gif');
     startBtn.innerHTML = `${icon(mode === 'gif' ? 'gif' : 'record', 16)} Start ${mode === 'gif' ? 'GIF' : 'recording'}`;
     modal.modal.querySelector('.modal-title').textContent = mode === 'gif' ? 'Record a GIF' : 'Record your screen';
   }
 
-  applyModeOptions();
-  updateMicSummary();
+  function renderChapters() {
+    chapterCount.textContent = String(chapters.length);
+    chapterList.innerHTML = chapters.length
+      ? chapters.map((chapter, index) => `
+        <div class="recorder-chapter">
+          <b>${formatChapterTime(chapter.t)}</b>
+          <span>${escapeHtml(chapter.label)}</span>
+          <button class="icon-btn sm" data-chapter-remove="${index}" type="button" aria-label="Remove chapter">${icon('x', 10)}</button>
+        </div>
+      `).join('')
+      : '<span class="recorder-empty">No chapters yet</span>';
+  }
 
-  modeSwitch.addEventListener('click', (event) => {
-    const button = event.target.closest('[data-mode]');
-    if (button) setMode(button.dataset.mode);
-  });
+  function addChapter() {
+    if (!recording || mode !== 'video') return;
+    const label = chapterName.value.trim() || `Chapter ${chapters.length + 1}`;
+    chapters.push({ t: Math.round(activeElapsed()), label });
+    chapterName.value = '';
+    renderChapters();
+    toast(`Chapter added · ${formatChapterTime(chapters[chapters.length - 1].t)}`, { type: 'info' });
+  }
 
-  qualitySelect.addEventListener('change', () => {
+  function resetRecorderControls() {
+    startBtn.hidden = Boolean(savedResult);
+    startBtn.disabled = false;
+    startBtn.innerHTML = `${icon(mode === 'gif' ? 'gif' : 'record', 16)} Start ${mode === 'gif' ? 'GIF' : 'recording'}`;
+    stopBtn.hidden = true;
+    stopBtn.disabled = false;
+    pauseBtn.hidden = true;
+    pauseBtn.disabled = false;
+    pauseBtn.innerHTML = `${icon('pause', 15)} Pause`;
+    chapterQuickBtn.hidden = true;
+    chapterQuickBtn.disabled = false;
+    displaySelect.disabled = false;
+    fpsSelect.disabled = false;
+    qualitySelect.disabled = false;
+    micToggle.disabled = false;
+    systemToggle.disabled = false;
+    noiseToggle.disabled = mode === 'gif';
+    webcamToggle.disabled = false;
+    clickToggle.disabled = mode === 'gif';
+    keysToggle.disabled = mode === 'gif';
+    cameraSelect.disabled = false;
+    webcamPositionSelect.disabled = false;
+    webcamShapeSelect.disabled = false;
+    webcamSizeSlider.disabled = false;
+    webcamMirrorToggle.disabled = false;
+    chapterAddBtn.disabled = true;
+    chapterName.disabled = false;
+    modeSwitch.classList.remove('disabled');
+    cancelBtn.hidden = false;
+    webcamPreview.hidden = !webcamPreferred;
+    updateMicStatus();
+    updateSystemStatus();
+    updateAudioSummary();
+    updateEffectsSummary();
+    updateNoiseUI();
+  }
+
+  function lockRecorderControls() {
+    displaySelect.disabled = true;
+    fpsSelect.disabled = true;
+    qualitySelect.disabled = true;
+    micToggle.disabled = true;
+    systemToggle.disabled = true;
+    noiseToggle.disabled = true;
+    webcamToggle.disabled = true;
+    clickToggle.disabled = true;
+    keysToggle.disabled = true;
+    cameraSelect.disabled = true;
+    webcamPositionSelect.disabled = true;
+    webcamShapeSelect.disabled = true;
+    webcamSizeSlider.disabled = true;
+    webcamMirrorToggle.disabled = true;
+    chapterName.disabled = false;
+    chapterAddBtn.disabled = false;
+    modeSwitch.classList.add('disabled');
+    cancelBtn.hidden = true;
+  }
+
+  function updateQualityLabel() {
     qualityLabelEl.textContent = mode === 'gif' ? GIF_QUALITY_LABELS[qualitySelect.value] : VIDEO_QUALITY_LABELS[qualitySelect.value];
-  });
+  }
 
-  micToggle.addEventListener('click', () => {
-    if (recording || mode === 'gif') return;
-    micPreferred = !micPreferred;
-    localStorage.setItem('snapx.micEnabled', String(micPreferred));
-    updateMicSummary();
-  });
+  async function refreshCameras() {
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const cameras = devices.filter((device) => device.kind === 'videoinput');
+      if (!cameras.length) {
+        cameraSelect.innerHTML = '<option value="">Default camera</option>';
+        return;
+      }
+      cameraSelect.innerHTML = cameras.map((camera, index) => `
+        <option value="${escapeHtml(camera.deviceId)}" ${camera.deviceId === webcamDeviceId ? 'selected' : ''}>${escapeHtml(camera.label || `Camera ${index + 1}`)}</option>
+      `).join('');
+    } catch {
+      cameraSelect.innerHTML = '<option value="">Default camera</option>';
+    }
+  }
+
+  function stopWebcamStream() {
+    if (webcamStream) {
+      webcamStream.getTracks().forEach((track) => track.stop());
+      webcamStream = null;
+    }
+    if (webcamVideo) webcamVideo.srcObject = null;
+    if (webcamPreview) {
+      webcamPreview.srcObject = null;
+      webcamPreview.hidden = true;
+    }
+  }
+
+  async function ensureWebcamStream() {
+    if (webcamStream) return true;
+    try {
+      const videoConstraints = { width: { ideal: 1280 }, height: { ideal: 720 } };
+      if (webcamDeviceId) videoConstraints.deviceId = { exact: webcamDeviceId };
+      webcamStream = await navigator.mediaDevices.getUserMedia({ video: videoConstraints, audio: false });
+      webcamVideo.srcObject = webcamStream;
+      await webcamVideo.play().catch(() => {});
+      webcamPreview.srcObject = webcamStream;
+      await webcamPreview.play().catch(() => {});
+      await refreshCameras();
+      return true;
+    } catch (error) {
+      stopWebcamStream();
+      toast('Camera unavailable', { type: 'error', detail: error.message || 'Check camera permission and try again.' });
+      return false;
+    }
+  }
+
+  async function setWebcamEnabled(next) {
+    if (recording) return;
+    webcamPreferred = next;
+    localStorage.setItem('snapx.webcamEnabled', String(webcamPreferred));
+    if (webcamPreferred) {
+      const ok = await ensureWebcamStream();
+      if (!ok) {
+        webcamPreferred = false;
+        localStorage.setItem('snapx.webcamEnabled', 'false');
+      }
+    } else {
+      stopWebcamStream();
+    }
+    updateWebcamUI();
+  }
 
   function cleanupStream() {
     if (gifTimer) clearInterval(gifTimer);
     gifTimer = null;
     if (timer) clearInterval(timer);
     timer = null;
+    if (meterTimer) clearInterval(meterTimer);
+    meterTimer = null;
+    if (compositeTimer) clearTimeout(compositeTimer);
+    compositeTimer = null;
+    compositeActive = false;
+    if (inputUnsubscribe) {
+      inputUnsubscribe();
+      inputUnsubscribe = null;
+    }
+    window.snapx.recordings.inputStop().catch(() => {});
     recordStream?.getAudioTracks().forEach((track) => track.stop());
+    compositeStream?.getTracks().forEach((track) => track.stop());
     micStream?.getTracks().forEach((track) => track.stop());
     recordStream = null;
+    compositeStream = null;
     micStream = null;
     stream?.getTracks().forEach((track) => track.stop());
     stream = null;
+    if (audioContext) {
+      audioContext.close().catch(() => {});
+    }
+    audioContext = null;
+    audioDestination = null;
+    micGainNode = null;
+    systemGainNode = null;
+    micAnalyser = null;
+    systemAnalyser = null;
+    micMeter.style.width = '0%';
+    systemMeter.style.width = '0%';
     videoEl.srcObject = null;
     paused = false;
     pausedAt = 0;
     pausedTotal = 0;
     pausedEl.hidden = true;
     live.classList.remove('paused');
+    if (webcamPreview) webcamPreview.hidden = !webcamPreferred;
   }
 
   function activeElapsed() {
@@ -279,11 +693,13 @@ export async function openRecorder(ctx, initialMode = 'video') {
     }, 100);
   }
 
-  async function captureGifFrame() {
+  function captureGifFrame() {
     if (paused || !gifCanvas || !videoEl.videoWidth) return;
     const elapsed = activeElapsed();
     if (elapsed > 15000) return;
-    gifContext.drawImage(videoEl, 0, 0, gifCanvas.width, gifCanvas.height);
+    if (compositeActive) drawCompositeFrame();
+    const source = compositeActive ? compositeCanvas : videoEl;
+    gifContext.drawImage(source, 0, 0, gifCanvas.width, gifCanvas.height);
     const frame = gifContext.getImageData(0, 0, gifCanvas.width, gifCanvas.height);
     gifFrames.push(frame);
   }
@@ -309,37 +725,285 @@ export async function openRecorder(ctx, initialMode = 'video') {
     }
   }
 
-  function resetRecorderControls() {
-    startBtn.hidden = Boolean(savedResult);
-    startBtn.disabled = false;
-    startBtn.innerHTML = `${icon(mode === 'gif' ? 'gif' : 'record', 16)} Start ${mode === 'gif' ? 'GIF' : 'recording'}`;
-    stopBtn.hidden = true;
-    stopBtn.disabled = false;
-    pauseBtn.hidden = true;
-    pauseBtn.disabled = false;
-    pauseBtn.innerHTML = `${icon('pause', 15)} Pause`;
-    displaySelect.disabled = false;
-    fpsSelect.disabled = false;
-    qualitySelect.disabled = false;
-    micToggle.disabled = mode === 'gif';
-    modeSwitch.classList.remove('disabled');
-    cancelBtn.hidden = false;
+  function drawWebcamBubble() {
+    const width = sourceWidth;
+    const height = sourceHeight;
+    const size = Math.round(Math.min(width, height) * (webcamSize / 100));
+    const margin = Math.round(Math.min(width, height) * 0.035);
+    let x = width - size - margin;
+    let y = height - size - margin;
+    if (webcamPosition === 'bl') x = margin;
+    if (webcamPosition === 'tr') y = margin;
+    if (webcamPosition === 'tl') {
+      x = margin;
+      y = margin;
+    }
+    const radius = webcamShape === 'circle' ? size / 2 : size * 0.18;
+    const ctx = compositeContext;
+    ctx.save();
+    ctx.shadowColor = 'rgba(0,0,0,.45)';
+    ctx.shadowBlur = Math.round(size * 0.14);
+    ctx.shadowOffsetY = Math.round(size * 0.03);
+    roundRectPath(ctx, x, y, size, size, radius);
+    ctx.fillStyle = '#05080e';
+    ctx.fill();
+    ctx.restore();
+
+    ctx.save();
+    roundRectPath(ctx, x, y, size, size, radius);
+    ctx.clip();
+    const videoWidth = webcamVideo.videoWidth || 1;
+    const videoHeight = webcamVideo.videoHeight || 1;
+    const side = Math.min(videoWidth, videoHeight);
+    const sourceX = (videoWidth - side) / 2;
+    const sourceY = (videoHeight - side) / 2;
+    if (webcamMirror) {
+      ctx.translate(x + size, y);
+      ctx.scale(-1, 1);
+      ctx.drawImage(webcamVideo, sourceX, sourceY, side, side, 0, 0, size, size);
+    } else {
+      ctx.drawImage(webcamVideo, sourceX, sourceY, side, side, x, y, size, size);
+    }
+    ctx.restore();
+
+    roundRectPath(ctx, x, y, size, size, radius);
+    ctx.strokeStyle = 'rgba(255,255,255,.9)';
+    ctx.lineWidth = Math.max(2, Math.round(size * 0.012));
+    ctx.stroke();
+
+    roundRectPath(ctx, x - 2, y - 2, size + 4, size + 4, radius + 2);
+    ctx.strokeStyle = 'rgba(255,214,120,.5)';
+    ctx.lineWidth = Math.max(1, Math.round(size * 0.006));
+    ctx.stroke();
+  }
+
+  function drawClickBursts(now) {
+    if (!clickBursts.length) return;
+    clickBursts = clickBursts.filter((burst) => now - burst.start < 700);
+    const ctx = compositeContext;
+    const base = Math.min(sourceWidth, sourceHeight);
+    for (const burst of clickBursts) {
+      const progress = Math.max(0, Math.min(1, (now - burst.start) / 700));
+      const radius = Math.max(4, base * 0.012) + progress * base * 0.045;
+      const alpha = 1 - progress;
+      const color = burst.button === 2 ? '120,190,255' : burst.button === 3 ? '190,150,255' : '255,214,120';
+      ctx.save();
+      ctx.strokeStyle = `rgba(${color},${alpha})`;
+      ctx.lineWidth = Math.max(2, Math.round(base * 0.0025));
+      ctx.beginPath();
+      ctx.arc(burst.x, burst.y, radius, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = `rgba(${color},${alpha * 0.9})`;
+      ctx.beginPath();
+      ctx.arc(burst.x, burst.y, Math.max(3, base * 0.004), 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  function drawKeystrokes(now) {
+    if (!keystrokes.length) return;
+    keystrokes = keystrokes.filter((entry) => now - entry.start < 2800);
+    if (!keystrokes.length) return;
+    const ctx = compositeContext;
+    const font = Math.max(13, Math.round(sourceHeight * 0.017));
+    const padX = Math.round(font * 0.7);
+    const gap = Math.round(font * 0.35);
+    const keyHeight = Math.round(font * 1.9);
+    const padY = Math.round(padX * 0.6);
+    ctx.save();
+    ctx.font = `600 ${font}px "Segoe UI", system-ui, sans-serif`;
+    const widths = keystrokes.map((entry) => ctx.measureText(entry.label).width + padX * 2);
+    const totalWidth = widths.reduce((sum, value) => sum + value, 0) + gap * (keystrokes.length - 1) + padX * 2;
+    const x = (sourceWidth - totalWidth) / 2;
+    const y = sourceHeight - keyHeight - padY * 2 - Math.round(sourceHeight * 0.055);
+    const pillHeight = keyHeight + padY * 2;
+    roundRectPath(ctx, x, y, totalWidth, pillHeight, pillHeight / 2);
+    ctx.fillStyle = 'rgba(5,8,14,.78)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,.16)';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    let cursorX = x + padX;
+    keystrokes.forEach((entry, index) => {
+      const keyWidth = widths[index];
+      const keyY = y + padY;
+      roundRectPath(ctx, cursorX, keyY, keyWidth, keyHeight, Math.min(8, keyHeight * 0.25));
+      ctx.fillStyle = 'rgba(255,255,255,.12)';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255,255,255,.18)';
+      ctx.stroke();
+      ctx.fillStyle = '#fff';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(entry.label, cursorX + keyWidth / 2, keyY + keyHeight / 2 + 1);
+      cursorX += keyWidth + gap;
+    });
+    ctx.restore();
+  }
+
+  function drawCompositeFrame() {
+    if (!compositeContext || !sourceWidth || !sourceHeight) return;
+    if (videoEl.readyState < 2) return;
+    compositeContext.drawImage(videoEl, 0, 0, sourceWidth, sourceHeight);
+    if (webcamPreferred && webcamVideo?.readyState >= 2) drawWebcamBubble();
+    const now = performance.now();
+    drawClickBursts(now);
+    drawKeystrokes(now);
+  }
+
+  function startCompositePipeline(fps) {
+    compositeCanvas = document.createElement('canvas');
+    compositeCanvas.width = sourceWidth;
+    compositeCanvas.height = sourceHeight;
+    compositeContext = compositeCanvas.getContext('2d');
+    compositeStream = compositeCanvas.captureStream(fps);
+    compositeActive = true;
+    if (mode === 'video') {
+      const tick = () => {
+        if (!compositeActive) return;
+        drawCompositeFrame();
+        if (typeof videoEl.requestVideoFrameCallback === 'function') {
+          videoEl.requestVideoFrameCallback(tick);
+        } else {
+          compositeTimer = setTimeout(tick, Math.max(8, Math.round(1000 / fps)));
+        }
+      };
+      if (typeof videoEl.requestVideoFrameCallback === 'function') {
+        videoEl.requestVideoFrameCallback(tick);
+      } else {
+        compositeTimer = setTimeout(tick, 0);
+      }
+    }
+  }
+
+  async function setupAudioGraph() {
+    const micTrack = micStream?.getAudioTracks()[0];
+    const systemTrack = stream?.getAudioTracks()[0];
+    if (!micTrack && !systemTrack) return [];
+    try {
+      audioContext = new AudioContext({ sampleRate: 48000 });
+      if (audioContext.state === 'suspended') await audioContext.resume();
+      audioDestination = audioContext.createMediaStreamDestination();
+      if (micTrack) {
+        const source = audioContext.createMediaStreamSource(new MediaStream([micTrack]));
+        micGainNode = audioContext.createGain();
+        micGainNode.gain.value = micGain / 100;
+        micAnalyser = audioContext.createAnalyser();
+        micAnalyser.fftSize = 256;
+        source.connect(micGainNode).connect(audioDestination);
+        source.connect(micAnalyser);
+      }
+      if (systemTrack) {
+        const source = audioContext.createMediaStreamSource(new MediaStream([systemTrack]));
+        systemGainNode = audioContext.createGain();
+        systemGainNode.gain.value = systemGain / 100;
+        systemAnalyser = audioContext.createAnalyser();
+        systemAnalyser.fftSize = 256;
+        source.connect(systemGainNode).connect(audioDestination);
+        source.connect(systemAnalyser);
+      }
+      return audioDestination.stream.getAudioTracks();
+    } catch (error) {
+      toast('Audio mixer unavailable', { type: 'error', detail: error.message });
+      return [];
+    }
+  }
+
+  function readMeter(analyser) {
+    if (!analyser) return 0;
+    const data = new Uint8Array(analyser.fftSize);
+    analyser.getByteTimeDomainData(data);
+    let sum = 0;
+    for (const value of data) {
+      const normalized = (value - 128) / 128;
+      sum += normalized * normalized;
+    }
+    return Math.min(1, Math.sqrt(sum / data.length) * 4);
+  }
+
+  function startMeters() {
+    if (meterTimer) clearInterval(meterTimer);
+    meterTimer = setInterval(() => {
+      micMeter.style.width = `${Math.round(readMeter(micAnalyser) * 100)}%`;
+      systemMeter.style.width = `${Math.round(readMeter(systemAnalyser) * 100)}%`;
+    }, 90);
+  }
+
+  function handleInputEvent(event) {
+    if (!recording || paused || mode !== 'video' || !displayInfo?.bounds?.width || !displayInfo?.bounds?.height) return;
+    if (event.type === 'click' && clickPreferred) {
+      const scaleX = sourceWidth / displayInfo.bounds.width;
+      const scaleY = sourceHeight / displayInfo.bounds.height;
+      const x = (event.x - displayInfo.bounds.x) * scaleX;
+      const y = (event.y - displayInfo.bounds.y) * scaleY;
+      if (x >= 0 && x <= sourceWidth && y >= 0 && y <= sourceHeight) {
+        clickBursts.push({ x, y, start: performance.now(), button: event.button });
+      }
+    } else if (event.type === 'key' && keysPreferred) {
+      keystrokes.push({ label: String(event.label || '').slice(0, 24), start: performance.now() });
+      if (keystrokes.length > 8) keystrokes.shift();
+    }
+  }
+
+  async function startInputCapture() {
+    if (!clickPreferred && !keysPreferred) return;
+    try {
+      inputUnsubscribe = window.snapx.recordings.onInput(handleInputEvent);
+      const result = await window.snapx.recordings.inputStart();
+      if (result?.ok) return;
+      throw new Error(result?.reason || 'failed');
+    } catch (error) {
+      inputUnsubscribe?.();
+      inputUnsubscribe = null;
+      clickPreferred = false;
+      keysPreferred = false;
+      localStorage.setItem('snapx.clickEffects', 'false');
+      localStorage.setItem('snapx.keystrokeDisplay', 'false');
+      clickToggle.classList.remove('on');
+      keysToggle.classList.remove('on');
+      clickToggle.setAttribute('aria-pressed', 'false');
+      keysToggle.setAttribute('aria-pressed', 'false');
+      updateEffectsSummary();
+      const reason = error?.message;
+      const detail = reason === 'accessibility'
+        ? 'Allow SnapX in System Settings → Privacy & Security → Accessibility, then try again.'
+        : reason === 'unavailable'
+          ? 'Global input capture is not available in this build.'
+          : 'Could not start global input capture.';
+      toast('Input effects unavailable', { type: 'error', detail });
+    }
   }
 
   async function startRecording() {
     if (recording) return;
     savedResult = null;
+    chapters = [];
+    clickBursts = [];
+    keystrokes = [];
+    renderChapters();
     const displayId = displaySelect.value;
     const quality = qualitySelect.value;
     const fps = mode === 'gif'
       ? Math.max(5, Math.min(15, Number(fpsSelect.value) || 12))
-      : Math.max(10, Math.min(60, Number(fpsSelect.value) || 30));
+      : Math.max(10, Math.min(120, Number(fpsSelect.value) || 60));
+    const wantsSystemAudio = mode === 'video' && systemPreferred;
     try {
       await window.snapx.recordings.setSource(Number(displayId));
-      stream = await navigator.mediaDevices.getDisplayMedia({
-        video: { frameRate: fps },
-        audio: false
-      });
+      displayInfo = await window.snapx.recordings.displayInfo().catch(() => null);
+      try {
+        stream = await navigator.mediaDevices.getDisplayMedia({
+          video: { frameRate: { ideal: fps, max: fps } },
+          audio: wantsSystemAudio
+        });
+      } catch (error) {
+        if (!wantsSystemAudio) throw error;
+        toast('System audio is unavailable for this display', { type: 'info', detail: 'Recording continues without system audio.' });
+        stream = await navigator.mediaDevices.getDisplayMedia({
+          video: { frameRate: { ideal: fps, max: fps } },
+          audio: false
+        });
+      }
       videoEl.srcObject = stream;
       await videoEl.play().catch(() => {});
       const settings = stream.getVideoTracks()[0]?.getSettings() || {};
@@ -355,31 +1019,55 @@ export async function openRecorder(ctx, initialMode = 'video') {
       gifFrames = [];
 
       if (mode === 'video') {
-        const mimeType = supportedMime();
         if (micPreferred) {
           try {
             micStream = await navigator.mediaDevices.getUserMedia({
-              audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+              audio: {
+                echoCancellation: true,
+                noiseSuppression: noisePreferred,
+                autoGainControl: true
+              }
             });
           } catch {
             micStream = null;
             toast('Microphone unavailable', { type: 'info', detail: 'Recording continues without microphone audio.' });
           }
         }
-        recordStream = new MediaStream([
-          ...stream.getVideoTracks(),
-          ...(micStream ? micStream.getAudioTracks() : [])
-        ]);
+        if (webcamPreferred) {
+          const cameraReady = await ensureWebcamStream();
+          if (!cameraReady) {
+            webcamPreferred = false;
+            localStorage.setItem('snapx.webcamEnabled', 'false');
+            updateWebcamUI();
+          }
+        }
+        const audioTracks = await setupAudioGraph();
+        if (wantsSystemAudio && !stream.getAudioTracks().length) {
+          toast('System audio was not captured', { type: 'info', detail: 'This display or operating system did not provide a loopback track.' });
+        }
+        const needsComposite = webcamPreferred || clickPreferred || keysPreferred;
+        let videoTrack = stream.getVideoTracks()[0];
+        if (needsComposite) {
+          startCompositePipeline(fps);
+          videoTrack = compositeStream.getVideoTracks()[0];
+        }
+        recordStream = new MediaStream([videoTrack, ...audioTracks]);
+        const bitrate = Math.min(24_000_000, Math.round((VIDEO_BITRATES[quality] || VIDEO_BITRATES.high) * (fps >= 120 ? 1.6 : 1)));
         recorder = new MediaRecorder(recordStream, {
-          mimeType,
-          videoBitsPerSecond: VIDEO_BITRATES[quality] || VIDEO_BITRATES.high
+          mimeType: supportedMime(audioTracks.length > 0),
+          videoBitsPerSecond: bitrate
         });
         recorder.ondataavailable = (event) => {
           if (event.data?.size) chunks.push(event.data);
         };
         recorder.start(250);
-        formatEl.textContent = micStream ? 'WebM · VP9 + mic' : 'WebM · VP9';
-        audioEl.textContent = micStream ? 'Microphone on' : 'Microphone off';
+        const audioParts = [];
+        if (micStream) audioParts.push('mic');
+        if (stream.getAudioTracks().length) audioParts.push('system');
+        formatEl.textContent = `WebM · VP9${audioParts.length ? ' + audio' : ''}`;
+        audioEl.textContent = audioParts.length ? audioParts.map((part) => part === 'mic' ? 'Microphone' : 'System').join(' + ') : 'No audio';
+        startMeters();
+        if (clickPreferred || keysPreferred) await startInputCapture();
       } else {
         const maxWidth = GIF_WIDTHS[quality] || GIF_WIDTHS.medium;
         const ratio = Math.min(1, maxWidth / Math.max(1, sourceWidth));
@@ -388,19 +1076,26 @@ export async function openRecorder(ctx, initialMode = 'video') {
         gifCanvas.height = Math.max(2, Math.round(sourceHeight * ratio));
         gifContext = gifCanvas.getContext('2d', { willReadFrequently: true });
         frameDelay = Math.round(1000 / Math.min(15, Math.max(5, fps)));
+        if (webcamPreferred) {
+          const cameraReady = await ensureWebcamStream();
+          if (!cameraReady) {
+            webcamPreferred = false;
+            localStorage.setItem('snapx.webcamEnabled', 'false');
+            updateWebcamUI();
+          } else {
+            startCompositePipeline(fps);
+          }
+        }
         gifTimer = setInterval(captureGifFrame, frameDelay);
         formatEl.textContent = `GIF · ${gifCanvas.width} × ${gifCanvas.height}`;
       }
 
+      webcamPreview.hidden = true;
       startBtn.hidden = true;
       stopBtn.hidden = false;
       pauseBtn.hidden = false;
-      cancelBtn.hidden = true;
-      displaySelect.disabled = true;
-      fpsSelect.disabled = true;
-      qualitySelect.disabled = true;
-      micToggle.disabled = true;
-      modeSwitch.classList.add('disabled');
+      chapterQuickBtn.hidden = mode === 'gif';
+      lockRecorderControls();
       startTimer();
       toast(mode === 'gif' ? 'GIF recording started' : 'Screen recording started', { type: 'info' });
     } catch (error) {
@@ -419,6 +1114,14 @@ export async function openRecorder(ctx, initialMode = 'video') {
     timer = null;
     if (gifTimer) clearInterval(gifTimer);
     gifTimer = null;
+    if (meterTimer) clearInterval(meterTimer);
+    meterTimer = null;
+    compositeActive = false;
+    if (inputUnsubscribe) {
+      inputUnsubscribe();
+      inputUnsubscribe = null;
+    }
+    window.snapx.recordings.inputStop().catch(() => {});
 
     try {
       if (mode === 'gif') {
@@ -457,7 +1160,9 @@ export async function openRecorder(ctx, initialMode = 'video') {
         const response = await window.snapx.recordings.save({
           dataUrl,
           extension: 'gif',
-          title: `GIF · ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+          title: `GIF · ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`,
+          chapters: [],
+          duration: Math.round(elapsed)
         });
         savedResult = response;
         await ctx.refreshGallery?.();
@@ -485,7 +1190,9 @@ export async function openRecorder(ctx, initialMode = 'video') {
         const response = await window.snapx.recordings.save({
           dataUrl,
           extension: 'webm',
-          title: `Screen recording · ${new Date().toLocaleDateString()}`
+          title: `Screen recording · ${new Date().toLocaleDateString()}`,
+          chapters: chapters.map((chapter) => ({ t: chapter.t, label: chapter.label })),
+          duration: Math.round(elapsed)
         });
         savedResult = response;
         showSavedResult(modal, response, dataUrl, elapsed, 'video', blob.size);
@@ -514,6 +1221,7 @@ export async function openRecorder(ctx, initialMode = 'video') {
     const body = modalEntry.modal.querySelector('.modal-body');
     modalEntry.modal.querySelector('.modal-title').textContent = isGif ? 'GIF ready' : 'Recording saved';
     modalEntry.modal.querySelector('.modal-sub').textContent = `${formatDuration(elapsed).slice(0, 5)} · ${isGif ? 'Animated GIF' : 'WebM video'}${bytes ? ` · ${formatBytes(bytes)}` : ''}`;
+    const savedChapters = Array.isArray(response?.chapters) ? response.chapters : chapters;
     body.innerHTML = `
       <div class="recording-result">
         <div class="recording-result-preview">
@@ -527,7 +1235,17 @@ export async function openRecorder(ctx, initialMode = 'video') {
             <span><b>Duration</b>${formatDuration(elapsed).slice(0, 5)}</span>
             <span><b>Storage</b>${isGif ? 'Library' : 'Videos folder'}</span>
             <span><b>Privacy</b>Local only</span>
+            ${savedChapters.length ? `<span><b>Chapters</b>${savedChapters.length}</span>` : ''}
           </div>
+          ${savedChapters.length ? `
+            <div class="recording-result-chapters">
+              <div class="recording-result-chapters-head"><b>${icon('bookmark', 12)} Chapters</b><button class="btn btn-ghost btn-sm" data-recorder-copy-chapters type="button">${icon('copy', 11)} Copy list</button></div>
+              <div class="recording-result-chapter-list">
+                ${savedChapters.map((chapter) => `<span><b>${formatChapterTime(chapter.t)}</b>${escapeHtml(chapter.label)}</span>`).join('')}
+              </div>
+              ${response?.chaptersPath ? `<small class="recording-result-hint">${icon('file', 10)} Saved next to the video as .chapters.json</small>` : ''}
+            </div>
+          ` : ''}
         </div>
       </div>
       <div class="modal-inline-actions">
@@ -551,6 +1269,11 @@ export async function openRecorder(ctx, initialMode = 'video') {
         await window.snapx.app.showItemInFolder(response.filePath);
       }
     });
+    body.querySelector('[data-recorder-copy-chapters]')?.addEventListener('click', async () => {
+      const text = savedChapters.map((chapter) => `${formatChapterTime(chapter.t)} ${chapter.label}`).join('\n');
+      await window.snapx.clipboard.text(text);
+      toast('Chapter list copied', { type: 'success' });
+    });
     if (isGif && dataUrl) {
       body.querySelector('[data-recorder-copy]')?.addEventListener('click', async () => {
         try {
@@ -567,6 +1290,140 @@ export async function openRecorder(ctx, initialMode = 'video') {
       });
     }
   }
+
+  applyModeOptions();
+  updateMicStatus();
+  updateSystemStatus();
+  updateAudioSummary();
+  updateEffectsSummary();
+  updateNoiseUI();
+  updateWebcamUI();
+  refreshCameras();
+  if (webcamPreferred) ensureWebcamStream();
+  updateWebcamPreviewStyle();
+  setTimeout(updateWebcamPreviewStyle, 80);
+  window.addEventListener('resize', updateWebcamPreviewStyle);
+
+  modeSwitch.addEventListener('click', (event) => {
+    const button = event.target.closest('[data-mode]');
+    if (button) setMode(button.dataset.mode);
+  });
+
+  qualitySelect.addEventListener('change', updateQualityLabel);
+
+  micToggle.addEventListener('click', () => {
+    if (recording) return;
+    micPreferred = !micPreferred;
+    localStorage.setItem('snapx.micEnabled', String(micPreferred));
+    updateMicStatus();
+    updateAudioSummary();
+  });
+
+  systemToggle.addEventListener('click', () => {
+    if (recording) return;
+    systemPreferred = !systemPreferred;
+    localStorage.setItem('snapx.systemAudioEnabled', String(systemPreferred));
+    updateSystemStatus();
+    updateAudioSummary();
+  });
+
+  noiseToggle.addEventListener('click', () => {
+    if (recording) return;
+    noisePreferred = !noisePreferred;
+    localStorage.setItem('snapx.noiseSuppression', String(noisePreferred));
+    updateNoiseUI();
+  });
+
+  webcamToggle.addEventListener('click', () => {
+    if (recording) return;
+    setWebcamEnabled(!webcamPreferred);
+  });
+
+  cameraSelect.addEventListener('change', async () => {
+    if (recording) return;
+    webcamDeviceId = cameraSelect.value;
+    localStorage.setItem('snapx.webcamDevice', webcamDeviceId);
+    if (webcamStream) {
+      stopWebcamStream();
+      await ensureWebcamStream();
+      updateWebcamUI();
+    }
+  });
+
+  webcamPositionSelect.addEventListener('change', () => {
+    if (recording) return;
+    webcamPosition = webcamPositionSelect.value;
+    localStorage.setItem('snapx.webcamPosition', webcamPosition);
+    updateWebcamPreviewStyle();
+  });
+
+  webcamShapeSelect.addEventListener('change', () => {
+    if (recording) return;
+    webcamShape = webcamShapeSelect.value;
+    localStorage.setItem('snapx.webcamShape', webcamShape);
+    updateWebcamPreviewStyle();
+  });
+
+  webcamSizeSlider.addEventListener('input', () => {
+    if (recording) return;
+    webcamSize = Number(webcamSizeSlider.value) || 22;
+    localStorage.setItem('snapx.webcamSize', String(webcamSize));
+    updateWebcamUI();
+  });
+
+  webcamMirrorToggle.addEventListener('click', () => {
+    if (recording) return;
+    webcamMirror = !webcamMirror;
+    localStorage.setItem('snapx.webcamMirror', String(webcamMirror));
+    updateWebcamUI();
+  });
+
+  clickToggle.addEventListener('click', () => {
+    if (recording || mode === 'gif') return;
+    clickPreferred = !clickPreferred;
+    localStorage.setItem('snapx.clickEffects', String(clickPreferred));
+    clickToggle.classList.toggle('on', clickPreferred);
+    clickToggle.setAttribute('aria-pressed', String(clickPreferred));
+    updateEffectsSummary();
+  });
+
+  keysToggle.addEventListener('click', () => {
+    if (recording || mode === 'gif') return;
+    keysPreferred = !keysPreferred;
+    localStorage.setItem('snapx.keystrokeDisplay', String(keysPreferred));
+    keysToggle.classList.toggle('on', keysPreferred);
+    keysToggle.setAttribute('aria-pressed', String(keysPreferred));
+    updateEffectsSummary();
+  });
+
+  micGainSlider.addEventListener('input', () => {
+    micGain = Number(micGainSlider.value) || 0;
+    localStorage.setItem('snapx.micGain', String(micGain));
+    if (micGainNode && audioContext) micGainNode.gain.setTargetAtTime(micGain / 100, audioContext.currentTime, 0.02);
+    updateMicStatus();
+  });
+
+  systemGainSlider.addEventListener('input', () => {
+    systemGain = Number(systemGainSlider.value) || 0;
+    localStorage.setItem('snapx.systemGain', String(systemGain));
+    if (systemGainNode && audioContext) systemGainNode.gain.setTargetAtTime(systemGain / 100, audioContext.currentTime, 0.02);
+    updateSystemStatus();
+  });
+
+  chapterAddBtn.addEventListener('click', addChapter);
+  chapterQuickBtn.addEventListener('click', addChapter);
+  chapterName.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      addChapter();
+    }
+  });
+  chapterList.addEventListener('click', (event) => {
+    const button = event.target.closest('[data-chapter-remove]');
+    if (!button || recording) return;
+    chapters.splice(Number(button.dataset.chapterRemove), 1);
+    renderChapters();
+  });
 
   startBtn.addEventListener('click', startRecording);
   stopBtn.addEventListener('click', () => stopRecording(true));
@@ -591,14 +1448,24 @@ export async function openRecorder(ctx, initialMode = 'video') {
       setPaused(!paused);
       return;
     }
+    if (event.key.toLowerCase() === 'c' && recording && mode === 'video') {
+      event.preventDefault();
+      addChapter();
+      return;
+    }
     if (event.key === 'Escape' && recording) {
       event.preventDefault();
       stopRecording(true);
     }
   };
   document.addEventListener('keydown', keyHandler);
-  modal.onClose = () => {
+  modal.onClose = async () => {
     document.removeEventListener('keydown', keyHandler);
+    window.removeEventListener('resize', updateWebcamPreviewStyle);
+    if (recording) await stopRecording(false);
     cleanupStream();
+    stopWebcamStream();
+    webcamVideo?.remove();
+    webcamVideo = null;
   };
 }

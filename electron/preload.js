@@ -81,6 +81,10 @@ contextBridge.exposeInMainWorld('snapx', {
   },
   recordings: {
     setSource: (displayId) => ipcRenderer.invoke('recording:set-source', displayId),
+    displayInfo: () => ipcRenderer.invoke('recording:display-info'),
+    inputStart: () => ipcRenderer.invoke('recording:input-start'),
+    inputStop: () => ipcRenderer.invoke('recording:input-stop'),
+    onInput: (callback) => on('recording:input', callback),
     save: (payload) => ipcRenderer.invoke('recording:save', payload)
   },
   updates: {

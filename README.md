@@ -11,7 +11,7 @@
   Built with Electron, vanilla ES modules, and a glass-and-gold interface that feels at home next to Discord, Windows 11, and macOS.
 </p>
 
-<p align="center"><b>New in 1.2.0</b> — real scrolling-capture stitching, pause/resume recording, quality presets, and optional microphone audio.<br>
+<p align="center"><b>New in 1.3.0</b> — a full recording studio: up to 120 fps, webcam overlay, audio mixer, system-audio capture, noise suppression, click and keystroke effects, and chapter markers.<br>
 <b>1.2.1</b> — duplicate-frame protection, automatic stitched previews, and microphone recording preview fixes.</p>
 
 ---
@@ -54,7 +54,7 @@ Snipping Tool gets the rectangle. SnapX Pro gets the whole workflow: capture, an
 | Scrolling | — | Pick a window, scroll it while the floating controller captures overlapping frames, then stitch one tall PNG. |
 | Freeform lasso | — | Draw around any shape and capture only what is inside. |
 | Delayed | — | 1, 3, 5, or 10 second countdown with a cancelable ring. |
-| Video | — | Local WebM recording with 24/30/60 fps, quality presets, pause/resume, and optional microphone audio. |
+| Video | — | Local WebM recording with 24/30/60/120 fps, quality presets, pause/resume, audio mixer, webcam overlay, effects, and chapters. |
 | GIF | — | Animated GIF with 10/12/15 fps and small/medium/large presets, saved straight into the library. |
 
 ## Scrolling capture
@@ -74,10 +74,20 @@ The recorder captures a display locally as WebM or GIF:
 
 - **Pause/resume** with the on-screen button or `P`; the timer and saved duration only count active time
 - **Video quality**: High (12 Mbps), Balanced (7 Mbps), or Compact (3.5 Mbps)
-- **Frame rate**: 24, 30, or 60 fps for video; 10, 12, or 15 fps for GIF
+- **Frame rate**: 24, 30, 60, or 120 fps for video (actual rate depends on display and hardware); 10, 12, or 15 fps for GIF
 - **GIF size and palette**: Large 1080 px / 256 colors, Medium 760 px / 128 colors, Small 480 px / 64 colors
-- **Optional microphone** mixed into video recordings; the preference is remembered between sessions
+- **Audio mixer**: microphone and system audio captured as separate channels with independent 0–200% gain, live level meters, and a mixed output track
+- **System audio**: loopback capture on Windows and macOS 14.2+ when the display provides it, with a clear fallback if it does not
+- **Noise suppression**: microphone cleanup toggle, remembered between sessions
+- **Webcam overlay**: circle or rounded bubble, four corners, adjustable size, mirror, and camera picker; composited locally into the recording
+- **Click effects**: a ripple appears wherever you click while recording
+- **Keystroke display**: on-screen key pills for shortcuts and typing; bare modifier keys are skipped
+- **Chapters**: add named markers with the button, the `C` shortcut, or the chapter field; they are saved beside the video as `*.chapters.json` and shown in the result card with a copy-list action
 - Recordings are written directly to `Videos/SnapX Pro`; GIFs are saved into the library
+
+Click and keystroke capture uses a local global input hook only while recording and only when those effects are enabled. It requires Accessibility permission on macOS; Windows works without an extra prompt. Nothing is uploaded.
+
+**Virtual camera:** a real camera device requires a signed Windows media-source driver or a notarized macOS Camera Extension. SnapX does not install system drivers, so the virtual-camera row is explicitly marked as unavailable; share your screen or window in Zoom, Meet, or Teams instead. This is not faked in the UI.
 
 ## Pro tools
 
@@ -241,7 +251,7 @@ src/
     capture.js     Capture flows and result modals
     tools.js       Screen ruler, color picker, and QR generator UI
     versions.js    Per-capture version history
-    recorder.js    WebM and GIF recording
+    recorder.js    WebM and GIF recording, audio mixer, overlays, chapters
     preview.js     Gallery preview modal
     pin.js         Pinned capture controls
     editor.js      Canvas editor
@@ -274,6 +284,7 @@ macOS builds are unsigned by default. For distribution, add an Apple Developer I
 - Plugin system and theme marketplace downloads
 - Game-capture profiles
 - Signed/notarized release pipeline
+- Virtual camera output (requires a signed system camera driver)
 
 ## License
 
