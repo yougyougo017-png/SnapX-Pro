@@ -1,10 +1,12 @@
 import { DEMO_CAPTURES } from './data.js';
 import { applyTheme, getTheme } from './themes.js';
+import { DEFAULT_AUTOCLIP_SETTINGS, normalizeAutoclipSettings } from './auto-events.js';
 
 export const state = {
   info: null,
   settings: null,
   gallery: [],
+  autoclips: [],
   samples: DEMO_CAPTURES.map((item) => ({ ...item, demo: true })),
   stats: { count: 0, bytes: 0, path: '' },
   screenPermission: 'granted',
@@ -75,11 +77,17 @@ export function normalizeSettings(raw = {}) {
       region: 'CommandOrControl+Shift+1',
       full: 'CommandOrControl+Shift+2',
       window: 'CommandOrControl+Shift+3',
-      toolbar: 'CommandOrControl+Shift+4'
+      toolbar: 'CommandOrControl+Shift+4',
+      clip10: 'CommandOrControl+Shift+5',
+      clip30: 'CommandOrControl+Shift+6',
+      autoMark: 'CommandOrControl+Shift+7'
     },
+    autoclip: { ...DEFAULT_AUTOCLIP_SETTINGS },
     ai: {
       provider: 'openai',
-      model: 'gpt-4o-mini'
+      model: 'gpt-4o-mini',
+      localBaseUrl: 'http://127.0.0.1:11434/v1',
+      localModel: 'llava'
     },
     updates: {
       autoCheck: true,
@@ -99,10 +107,32 @@ export function normalizeSettings(raw = {}) {
     behavior: { ...defaults.behavior, ...(raw.behavior || {}) },
     ui: { ...defaults.ui, ...(raw.ui || {}) },
     shortcuts: { ...defaults.shortcuts, ...(raw.shortcuts || {}) },
+    autoclip: normalizeAutoclipSettings({ ...defaults.autoclip, ...(raw.autoclip || {}) }),
     ai: { ...defaults.ai, ...(raw.ai || {}) },
     updates: { ...defaults.updates, ...(raw.updates || {}) },
     integrations: { ...defaults.integrations, ...(raw.integrations || {}) },
     secrets: raw.secrets || {}
+  };
+}
+
+export function getAiStatus(settings = state.settings) {
+  const provider = settings?.ai?.provider === 'local' ? 'local' : 'openai';
+  if (provider === 'local') {
+    const ready = Boolean(String(settings?.ai?.localBaseUrl || '').trim() && String(settings?.ai?.localModel || '').trim());
+    return {
+      provider,
+      ready,
+      label: 'Local AI',
+      model: settings?.ai?.localModel || '',
+      baseUrl: settings?.ai?.localBaseUrl || ''
+    };
+  }
+  return {
+    provider,
+    ready: Boolean(settings?.secrets?.openaiKey),
+    label: 'OpenAI',
+    model: settings?.ai?.model || 'gpt-4o-mini',
+    baseUrl: 'https://api.openai.com/v1'
   };
 }
 

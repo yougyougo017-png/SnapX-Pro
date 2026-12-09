@@ -243,8 +243,13 @@ export const NAV_ITEMS = [
     { id: 'dashboard', name: 'Dashboard', icon: 'dashboard' },
     { id: 'capture', name: 'Capture Studio', icon: 'capture', badge: 'LIVE' },
     { id: 'gallery', name: 'Library', icon: 'gallery' },
+    { id: 'autoclip', name: 'AutoClip', icon: 'sparkle', badge: 'AUTO' },
     { id: 'editor', name: 'Editor', icon: 'editor' },
     { id: 'ai', name: 'AI Studio', icon: 'ai', badge: 'AI' }
+  ]},
+  { section: 'Utilities', items: [
+    { id: 'vault', name: 'Password Vault', icon: 'vault' },
+    { id: 'files', name: 'File Manager', icon: 'files' }
   ]},
   { section: 'Customize', items: [
     { id: 'themes', name: 'Themes', icon: 'themes' },

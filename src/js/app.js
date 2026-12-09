@@ -24,10 +24,13 @@ import { THEMES } from './themes.js';
 import { renderDashboard } from './views/dashboard.js';
 import { renderCapture } from './views/capture.js';
 import { renderGallery } from './views/gallery.js';
+import { renderAutoClip } from './views/autoclip.js';
 import { renderStudio } from './views/studio.js';
 import { renderThemes } from './views/themes.js';
 import { renderSettings } from './views/settings.js';
 import { renderEditor } from './views/editor.js';
+import { renderVault } from './views/vault.js';
+import { renderFiles } from './views/files.js';
 import {
   captureRegion,
   captureWindow,
@@ -47,20 +50,26 @@ const ROUTES = {
   dashboard: renderDashboard,
   capture: renderCapture,
   gallery: renderGallery,
+  autoclip: renderAutoClip,
   editor: renderEditor,
   ai: renderStudio,
   themes: renderThemes,
-  settings: renderSettings
+  settings: renderSettings,
+  vault: renderVault,
+  files: renderFiles
 };
 
 const PAGE_LABELS = {
   dashboard: 'Dashboard',
   capture: 'Capture Studio',
   gallery: 'Library',
+  autoclip: 'AutoClip',
   editor: 'Editor',
   ai: 'AI Studio',
   themes: 'Themes',
-  settings: 'Settings'
+  settings: 'Settings',
+  vault: 'Password Vault',
+  files: 'File Manager'
 };
 
 let currentCleanup = null;
@@ -136,11 +145,12 @@ async function boot() {
 
 async function loadCoreState() {
   try {
-    const [info, rawSettings, galleryList, galleryStats] = await Promise.all([
+    const [info, rawSettings, galleryList, galleryStats, autoclipList] = await Promise.all([
       window.snapx?.app.info().catch(() => null),
       window.snapx?.settings.get().catch(() => null),
       window.snapx?.gallery.list().catch(() => []),
-      window.snapx?.gallery.stats().catch(() => ({ count: 0, bytes: 0, path: '' }))
+      window.snapx?.gallery.stats().catch(() => ({ count: 0, bytes: 0, path: '' })),
+      window.snapx?.autoclip?.list().catch(() => [])
     ]);
     state.info = info || {
       version: '1.0.0',
@@ -151,6 +161,7 @@ async function loadCoreState() {
     };
     state.settings = normalizeSettings(rawSettings || {});
     state.gallery = Array.isArray(galleryList) ? galleryList : [];
+    state.autoclips = Array.isArray(autoclipList) ? autoclipList : [];
     state.stats = galleryStats || { count: 0, bytes: 0, path: '' };
     state.toolbarVisible = Boolean(state.settings.floatingToolbar);
   } catch (error) {
@@ -556,6 +567,8 @@ async function runCaptureMode(mode, options = {}) {
     openRecorder(ctx, 'video');
   } else if (mode === 'gif') {
     openRecorder(ctx, 'gif');
+  } else if (mode === 'auto' || mode === 'autoclip') {
+    openRecorder(ctx, 'auto');
   } else if (mode === 'import') {
     importImage(ctx, 'editor');
   } else {
@@ -572,6 +585,7 @@ function openQuickCapture() {
     { id: 'scroll', name: 'Scrolling', desc: 'Long pages', icon: 'scroll', badge: 'BETA' },
     { id: 'video', name: 'Record', desc: 'WebM video', icon: 'video', badge: '60 FPS' },
     { id: 'gif', name: 'GIF', desc: 'Looping clip', icon: 'gif', badge: 'NEW' },
+    { id: 'auto', name: 'AutoClip', desc: 'Highlight watcher', icon: 'sparkle', badge: 'NEW' },
     { id: 'import', name: 'Import', desc: 'Open an image', icon: 'imagePlus' }
   ];
   const modal = openModal({
@@ -671,6 +685,7 @@ function openCommandPalette() {
     { id: 'cap-lasso', group: 'Capture', label: 'Freeform lasso', hint: 'New', icon: 'lasso', keywords: 'freeform draw shape', run: () => runCaptureMode('lasso') },
     { id: 'cap-video', group: 'Capture', label: 'Record video', hint: '60 fps', icon: 'video', keywords: 'record screen webm', run: () => runCaptureMode('video') },
     { id: 'cap-gif', group: 'Capture', label: 'Record GIF', hint: 'New', icon: 'gif', keywords: 'record loop gif', run: () => runCaptureMode('gif') },
+    { id: 'cap-auto', group: 'Capture', label: 'Start AutoClip watcher', hint: 'Local highlights', icon: 'sparkle', keywords: 'autoclip highlight game buffer automatic clip', run: () => runCaptureMode('auto') },
     { id: 'cap-delay', group: 'Capture', label: 'Delayed capture', hint: 'Timer', icon: 'timer', keywords: 'delay timer countdown', run: () => openDelayDialog() },
     { id: 'cap-import', group: 'Capture', label: 'Import image', hint: 'Open in editor', icon: 'imagePlus', keywords: 'file open upload', run: () => importImage(ctx, 'editor') },
     { id: 'tool-ruler', group: 'Tools', label: 'Screen ruler', hint: 'Measure native pixels', icon: 'ruler', keywords: 'measure size dimensions distance pixel ruler', run: () => openScreenRuler() },

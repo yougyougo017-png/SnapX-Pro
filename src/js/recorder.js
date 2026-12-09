@@ -10,6 +10,17 @@ import {
 import { icon } from './icons.js';
 import { state } from './state.js';
 import { GIFEncoder, quantize, applyPalette } from '../vendor/gifenc.esm.js';
+import { WebmClipBuffer } from './webm-clip.js';
+import {
+  AUTO_BUFFER_OPTIONS,
+  AUTO_EVENT_LABELS,
+  AUTO_ROLL_OPTIONS,
+  AUTO_SENSITIVITY_OPTIONS,
+  AudioEventDetector,
+  autoTriggerLabel,
+  confidenceLabel,
+  normalizeAutoclipSettings
+} from './auto-events.js';
 
 function formatDuration(ms) {
   const total = Math.floor(ms / 1000);
@@ -89,7 +100,7 @@ export async function openRecorder(ctx, initialMode = 'video') {
     return;
   }
 
-  let mode = initialMode === 'gif' ? 'gif' : 'video';
+  let mode = initialMode === 'gif' ? 'gif' : initialMode === 'auto' ? 'auto' : 'video';
   let stream = null;
   let micStream = null;
   let webcamStream = null;
@@ -129,6 +140,20 @@ export async function openRecorder(ctx, initialMode = 'video') {
   let keystrokes = [];
   let chapters = [];
   let webcamVideo = null;
+  let clipBuffer = null;
+  let clipSaving = false;
+  let clipUnsubscribe = null;
+  let lastClipSecond = -1;
+  let autoSettings = normalizeAutoclipSettings(state.settings?.autoclip || {});
+  let autoSystemDetector = null;
+  let autoMicDetector = null;
+  let autoPending = null;
+  let autoSaving = false;
+  let autoSaveChain = Promise.resolve();
+  let autoFeedItems = [];
+  let autoFeedSerial = 0;
+  let autoMarkUnsubscribe = null;
+  const autoSessionId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 
   let micPreferred = localStorage.getItem('snapx.micEnabled') === 'true';
   let systemPreferred = localStorage.getItem('snapx.systemAudioEnabled') === 'true';
@@ -160,15 +185,37 @@ export async function openRecorder(ctx, initialMode = 'video') {
     ['12', '12 fps · Balanced'],
     ['10', '10 fps · Small file']
   ];
-  const VIDEO_BITRATES = { high: 12_000_000, balanced: 7_000_000, small: 3_500_000 };
+  const VIDEO_BITRATES = { high: 12_000_000, balanced: 7_000_000, small: 3_500_000, auto: 8_000_000 };
   const GIF_WIDTHS = { large: 1080, medium: 760, small: 480 };
   const GIF_COLORS = { large: 256, medium: 128, small: 64 };
   const VIDEO_QUALITY_LABELS = { high: 'High · 12 Mbps', balanced: 'Balanced · 7 Mbps', small: 'Compact · 3.5 Mbps' };
+  const AUTO_QUALITY_LABELS = { auto: 'AutoClip · 8 Mbps', small: 'Compact · 3.5 Mbps' };
   const GIF_QUALITY_LABELS = { large: 'Large · 1080 px', medium: 'Medium · 760 px', small: 'Small · 480 px' };
+  const shortcutKeys = (name, fallback) => String(state.settings?.shortcuts?.[name] || fallback)
+    .split('+')
+    .map((part) => `<kbd>${escapeHtml(acceleratorLabel(part))}</kbd>`)
+    .join('+');
+  const clip10Keys = shortcutKeys('clip10', 'CommandOrControl+Shift+5');
+  const clip30Keys = shortcutKeys('clip30', 'CommandOrControl+Shift+6');
+  const autoMarkKeys = shortcutKeys('autoMark', 'CommandOrControl+Shift+7');
+  const autoBufferOptions = AUTO_BUFFER_OPTIONS
+    .map((option) => `<option value="${option.seconds}" ${option.seconds === autoSettings.bufferSeconds ? 'selected' : ''}>${option.label}</option>`)
+    .join('');
+  const autoSensitivityOptions = AUTO_SENSITIVITY_OPTIONS
+    .map((option) => `<option value="${option.id}" ${option.id === autoSettings.sensitivity ? 'selected' : ''}>${option.label}</option>`)
+    .join('');
+  const autoRollOptions = (selected) => AUTO_ROLL_OPTIONS
+    .map((seconds) => `<option value="${seconds}" ${seconds === selected ? 'selected' : ''}>${seconds}s</option>`)
+    .join('');
+  const autoEventOptions = AUTO_EVENT_LABELS
+    .map((label) => `<option value="${escapeHtml(label)}">${escapeHtml(label)}</option>`)
+    .join('');
 
   const modal = openModal({
-    title: initialMode === 'gif' ? 'Record a GIF' : 'Record your screen',
-    subtitle: 'Crisp, local-first recording. Nothing leaves your device.',
+    title: initialMode === 'gif' ? 'Record a GIF' : initialMode === 'auto' ? 'AutoClip watcher' : 'Record your screen',
+    subtitle: initialMode === 'auto'
+      ? 'A local rolling buffer that saves highlights when the action spikes.'
+      : 'Crisp, local-first recording. Nothing leaves your device.',
     size: 'xl',
     className: 'recorder-modal',
     dismissible: true,
@@ -180,7 +227,7 @@ export async function openRecorder(ctx, initialMode = 'video') {
           <div class="recorder-placeholder" data-recorder-placeholder>
             <div class="recorder-placeholder-orb">${icon('video', 26)}</div>
             <b>Ready when you are</b>
-            <span>Choose a display, then start recording.</span>
+            <span data-recorder-placeholder-copy>Choose a display, then start recording.</span>
             <div class="recorder-shortcuts"><span><kbd>${acceleratorLabel(state.settings?.shortcuts?.toolbar || 'CommandOrControl+Shift+4')}</kbd> toolbar</span><span><kbd>Esc</kbd> stop</span></div>
           </div>
           <div class="recorder-live" data-recorder-live hidden>
@@ -195,6 +242,8 @@ export async function openRecorder(ctx, initialMode = 'video') {
           <div class="segmented recorder-mode-switch" data-recorder-mode>
             <button type="button" data-mode="video" class="${mode === 'video' ? 'active' : ''}">${icon('video', 13)} Video</button>
             <button type="button" data-mode="gif" class="${mode === 'gif' ? 'active' : ''}">${icon('gif', 13)} GIF</button>
+            <button type="button" data-mode="replay" class="${mode === 'replay' ? 'active' : ''}">${icon('history', 13)} Replay</button>
+            <button type="button" data-mode="auto" class="${mode === 'auto' ? 'active' : ''}">${icon('sparkle', 13)} AutoClip</button>
           </div>
           <div class="field">
             <label class="field-label">Display</label>
@@ -310,6 +359,46 @@ export async function openRecorder(ctx, initialMode = 'video') {
             <div class="recorder-chapter-list" data-chapter-list><span class="recorder-empty">No chapters yet</span></div>
           </div>
 
+          <div class="recorder-clips" data-recorder-clips hidden>
+            <div class="recorder-clips-head">
+              <span>${icon('history', 12)} Clip the last</span>
+              <span class="pill gold" data-clip-status>Buffering…</span>
+            </div>
+            <div class="recorder-clip-buttons">
+              <button class="btn btn-secondary btn-sm" data-clip-save="10" type="button">${icon('timer', 12)} 10 seconds</button>
+              <button class="btn btn-secondary btn-sm" data-clip-save="30" type="button">${icon('history', 12)} 30 seconds</button>
+            </div>
+            <div class="recorder-clip-hint">${icon('keyboard', 11)} ${clip10Keys} last 10s · ${clip30Keys} last 30s — works while minimized.</div>
+          </div>
+
+          <div class="recorder-autoclip" data-recorder-autoclip hidden>
+            <div class="recorder-clips-head">
+              <span>${icon('sparkle', 12)} AutoClip</span>
+              <span class="pill gold" data-auto-status>Ready</span>
+            </div>
+            <div class="recorder-auto-grid">
+              <label class="recorder-auto-field"><span>Buffer</span><select class="select" data-auto-buffer>${autoBufferOptions}</select></label>
+              <label class="recorder-auto-field"><span>Sensitivity</span><select class="select" data-auto-sensitivity>${autoSensitivityOptions}</select></label>
+            </div>
+            <div class="recorder-auto-grid">
+              <label class="recorder-auto-field"><span>Before event</span><select class="select" data-auto-before>${autoRollOptions(autoSettings.preRollSeconds)}</select></label>
+              <label class="recorder-auto-field"><span>After event</span><select class="select" data-auto-after>${autoRollOptions(autoSettings.postRollSeconds)}</select></label>
+            </div>
+            <div class="recorder-auto-toggles">
+              <button class="recorder-mini-toggle ${autoSettings.detectAudio ? 'on' : ''}" data-auto-audio type="button" aria-pressed="${autoSettings.detectAudio}">${icon('audioWave', 11)} Audio spikes</button>
+              <button class="recorder-mini-toggle ${autoSettings.detectLoud ? 'on' : ''}" data-auto-loud type="button" aria-pressed="${autoSettings.detectLoud}">${icon('volume', 11)} Reactions</button>
+              <button class="recorder-mini-toggle ${autoSettings.autoSave ? 'on' : ''}" data-auto-autosave type="button" aria-pressed="${autoSettings.autoSave}">${icon('bolt', 11)} Auto-save</button>
+            </div>
+            <div class="recorder-auto-mark">
+              <select class="select" data-auto-label>${autoEventOptions}</select>
+              <button class="btn btn-secondary btn-sm" data-auto-mark type="button">${icon('bookmark', 12)} Save</button>
+            </div>
+            <input class="input" data-auto-custom placeholder="Custom event label (optional)" maxlength="48" autocomplete="off">
+            <input class="input" data-auto-game placeholder="Game or session label" maxlength="60" autocomplete="off" value="${escapeHtml(autoSettings.game)}">
+            <div class="recorder-auto-feed" data-auto-feed><span class="recorder-empty">No events yet</span></div>
+            <div class="recorder-clip-hint">${icon('keyboard', 11)} ${autoMarkKeys} mark highlight · local signal detection only.</div>
+          </div>
+
           <div class="recorder-summary">
             <div><span>Format</span><b data-recorder-format>WebM · VP9</b></div>
             <div><span>Audio</span><b data-recorder-audio>Microphone off</b></div>
@@ -383,6 +472,24 @@ export async function openRecorder(ctx, initialMode = 'video') {
   const chapterList = modal.modal.querySelector('[data-chapter-list]');
   const chapterCount = modal.modal.querySelector('[data-chapter-count]');
   const modeSwitch = modal.modal.querySelector('[data-recorder-mode]');
+  const clipsPanel = modal.modal.querySelector('[data-recorder-clips]');
+  const clipStatusEl = modal.modal.querySelector('[data-clip-status]');
+  const clipButtons = [...modal.modal.querySelectorAll('[data-clip-save]')];
+  const autoPanel = modal.modal.querySelector('[data-recorder-autoclip]');
+  const autoStatusEl = modal.modal.querySelector('[data-auto-status]');
+  const autoBufferSelect = modal.modal.querySelector('[data-auto-buffer]');
+  const autoSensitivitySelect = modal.modal.querySelector('[data-auto-sensitivity]');
+  const autoBeforeSelect = modal.modal.querySelector('[data-auto-before]');
+  const autoAfterSelect = modal.modal.querySelector('[data-auto-after]');
+  const autoAudioToggle = modal.modal.querySelector('[data-auto-audio]');
+  const autoLoudToggle = modal.modal.querySelector('[data-auto-loud]');
+  const autoSaveToggle = modal.modal.querySelector('[data-auto-autosave]');
+  const autoLabelSelect = modal.modal.querySelector('[data-auto-label]');
+  const autoCustomInput = modal.modal.querySelector('[data-auto-custom]');
+  const autoGameInput = modal.modal.querySelector('[data-auto-game]');
+  const autoMarkBtn = modal.modal.querySelector('[data-auto-mark]');
+  const autoFeedEl = modal.modal.querySelector('[data-auto-feed]');
+  const placeholderCopy = modal.modal.querySelector('[data-recorder-placeholder-copy]');
 
   webcamVideo = document.createElement('video');
   webcamVideo.autoplay = true;
@@ -396,14 +503,348 @@ export async function openRecorder(ctx, initialMode = 'video') {
     select.innerHTML = options.map(([value, label]) => `<option value="${value}" ${value === preferred ? 'selected' : ''}>${label}</option>`).join('');
   }
 
+  function startButtonMarkup() {
+    if (mode === 'gif') return `${icon('gif', 16)} Start GIF`;
+    if (mode === 'replay') return `${icon('history', 16)} Start replay buffer`;
+    if (mode === 'auto') return `${icon('sparkle', 16)} Start AutoClip`;
+    return `${icon('record', 16)} Start recording`;
+  }
+
+  function setClipStatus(text, tone = 'gold') {
+    if (!clipStatusEl) return;
+    clipStatusEl.textContent = text;
+    clipStatusEl.className = `pill ${tone}`;
+  }
+
+  function updateClipStatus() {
+    if (!recording || !clipBuffer || mode === 'gif') return;
+    const elapsed = activeElapsed();
+    const second = Math.min(30, Math.floor(elapsed / 1000));
+    if (second === lastClipSecond) return;
+    lastClipSecond = second;
+    setClipStatus(
+      elapsed >= 30000 ? 'Last 30s ready' : `Buffering ${second}s`,
+      elapsed >= 30000 ? 'green' : 'gold'
+    );
+  }
+
+  function resetClipPanel() {
+    if (!clipsPanel) return;
+    clipsPanel.hidden = true;
+    clipSaving = false;
+    lastClipSecond = -1;
+    setClipStatus('Buffering…', 'gold');
+    clipButtons.forEach((button) => { button.disabled = false; });
+  }
+
+  function setAutoStatus(text, tone = 'gold') {
+    if (!autoStatusEl) return;
+    autoStatusEl.textContent = text;
+    autoStatusEl.className = `pill ${tone}`;
+  }
+
+  function syncAutoControls() {
+    if (autoBufferSelect) autoBufferSelect.value = String(autoSettings.bufferSeconds);
+    if (autoSensitivitySelect) autoSensitivitySelect.value = autoSettings.sensitivity;
+    if (autoBeforeSelect) autoBeforeSelect.value = String(autoSettings.preRollSeconds);
+    if (autoAfterSelect) autoAfterSelect.value = String(autoSettings.postRollSeconds);
+    if (autoAudioToggle) {
+      autoAudioToggle.classList.toggle('on', autoSettings.detectAudio);
+      autoAudioToggle.setAttribute('aria-pressed', String(autoSettings.detectAudio));
+    }
+    if (autoLoudToggle) {
+      autoLoudToggle.classList.toggle('on', autoSettings.detectLoud);
+      autoLoudToggle.setAttribute('aria-pressed', String(autoSettings.detectLoud));
+    }
+    if (autoSaveToggle) {
+      autoSaveToggle.classList.toggle('on', autoSettings.autoSave);
+      autoSaveToggle.setAttribute('aria-pressed', String(autoSettings.autoSave));
+    }
+    if (autoGameInput && autoGameInput.value !== autoSettings.game) autoGameInput.value = autoSettings.game;
+  }
+
+  function persistAutoSettings() {
+    if (!state.settings) return;
+    state.settings.autoclip = { ...autoSettings };
+    window.snapx.settings.update({ autoclip: autoSettings }).catch(() => {});
+  }
+
+  function commitAutoSettings(patch = {}) {
+    autoSettings = normalizeAutoclipSettings({ ...autoSettings, ...patch });
+    syncAutoControls();
+    persistAutoSettings();
+  }
+
+  function updateAutoStatus() {
+    if (!autoStatusEl || mode !== 'auto') return;
+    if (!recording) {
+      setAutoStatus('Ready', 'gold');
+      return;
+    }
+    if (paused) {
+      setAutoStatus('Paused · buffer held', 'gold');
+      return;
+    }
+    if (autoPending) {
+      const waiting = autoPending.manualSeconds ? 0 : autoSettings.postRollSeconds;
+      setAutoStatus(waiting > 0 ? `Capturing ${waiting}s aftermath…` : 'Saving highlight…', 'gold');
+      return;
+    }
+    if (autoSaving) {
+      setAutoStatus('Saving highlight…', 'gold');
+      return;
+    }
+    const elapsed = activeElapsed();
+    const buffered = Math.min(autoSettings.bufferSeconds, Math.floor(elapsed / 1000));
+    const audioLive = Boolean(micAnalyser || systemAnalyser);
+    const audioNote = audioLive ? '' : ' · audio off';
+    if (buffered >= autoSettings.bufferSeconds) {
+      setAutoStatus(`Buffer ready · ${autoSettings.bufferSeconds}s${audioNote}`, 'green');
+    } else {
+      setAutoStatus(`Watching${audioNote} · ${buffered}s buffered`, 'gold');
+    }
+  }
+
+  function autoStars(score) {
+    const value = Math.max(0, Math.min(5, Math.round(Number(score) || 0)));
+    return `${'★'.repeat(value)}${'☆'.repeat(5 - value)}`;
+  }
+
+  function renderAutoFeed() {
+    if (!autoFeedEl) return;
+    if (!autoFeedItems.length) {
+      autoFeedEl.innerHTML = '<span class="recorder-empty">No events yet</span>';
+      return;
+    }
+    autoFeedEl.innerHTML = autoFeedItems.map((item) => `
+      <div class="recorder-auto-event" data-auto-feed-id="${item.id}">
+        <span class="recorder-auto-dot ${escapeHtml(item.trigger)}"></span>
+        <div><b>${escapeHtml(item.label)}</b><small>${escapeHtml(item.status)}</small></div>
+        <span class="recorder-auto-stars" title="${escapeHtml(confidenceLabel(item.confidence))}">${autoStars(item.confidence)}</span>
+      </div>
+    `).join('');
+  }
+
+  function pushAutoFeed(event, status = 'Detected') {
+    const id = ++autoFeedSerial;
+    autoFeedItems.unshift({
+      id,
+      label: event.label || autoTriggerLabel(event.type),
+      trigger: event.type || 'manual',
+      confidence: Math.max(1, Math.min(5, Math.round(Number(event.confidence) || 3))),
+      status
+    });
+    autoFeedItems = autoFeedItems.slice(0, 6);
+    renderAutoFeed();
+    return id;
+  }
+
+  function updateAutoFeedItem(id, status) {
+    const item = autoFeedItems.find((entry) => entry.id === id);
+    if (!item) return;
+    item.status = status;
+    renderAutoFeed();
+  }
+
+  function resetAutoPanel() {
+    if (autoPending?.timer) clearTimeout(autoPending.timer);
+    autoPending = null;
+    autoSaving = false;
+    autoFeedItems = [];
+    renderAutoFeed();
+    syncAutoControls();
+    setAutoStatus('Ready', 'gold');
+    if (autoPanel) autoPanel.hidden = mode !== 'auto';
+  }
+
+  function captureAutoThumbnail() {
+    try {
+      const source = compositeActive && compositeCanvas ? compositeCanvas : videoEl;
+      const width = source?.videoWidth || source?.width || 0;
+      const height = source?.videoHeight || source?.height || 0;
+      if (!width || !height) return '';
+      const ratio = Math.min(1, 480 / width);
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(2, Math.round(width * ratio));
+      canvas.height = Math.max(2, Math.round(height * ratio));
+      canvas.getContext('2d').drawImage(source, 0, 0, canvas.width, canvas.height);
+      return canvas.toDataURL('image/jpeg', 0.72);
+    } catch {
+      return '';
+    }
+  }
+
+  async function saveAutoPending(pending, { force = false } = {}) {
+    if (!pending || !clipBuffer) return;
+    if (!force && !recording) return;
+    autoSaving = true;
+    if (pending.feedId) updateAutoFeedItem(pending.feedId, 'Saving clip…');
+    setAutoStatus('Saving highlight…', 'gold');
+    try {
+      const manualSeconds = pending.manualSeconds ? Math.max(2, Math.min(pending.manualSeconds, autoSettings.bufferSeconds)) : null;
+      const total = manualSeconds || Math.min(autoSettings.bufferSeconds, pending.preSeconds + pending.postSeconds);
+      const result = await clipBuffer.build(Math.max(2, total));
+      if (!result.bytes?.length || result.durationMs < 800) {
+        throw new Error('Wait for the rolling buffer to fill a little more.');
+      }
+      const afterMs = manualSeconds ? 0 : Math.round((pending.postSeconds || 0) * 1000);
+      const eventOffset = manualSeconds
+        ? result.durationMs
+        : Math.max(0, Math.min(result.durationMs, Math.round(result.durationMs) - afterMs));
+      const game = autoSettings.game.trim();
+      const stamp = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      const item = await window.snapx.autoclip.save({
+        bytes: result.bytes,
+        thumbnailDataUrl: pending.thumb || captureAutoThumbnail(),
+        metadata: {
+          title: `${pending.label}${game ? ` · ${game}` : ''} · ${stamp}`,
+          durationMs: Math.round(result.durationMs),
+          eventType: pending.trigger,
+          eventLabel: pending.label,
+          trigger: pending.trigger,
+          confidence: pending.confidence,
+          eventOffsetMs: eventOffset,
+          beforeMs: eventOffset,
+          afterMs: Math.max(0, Math.round(result.durationMs) - eventOffset),
+          game,
+          tags: [...new Set([
+            pending.label,
+            autoTriggerLabel(pending.trigger),
+            game,
+            pending.events?.length > 1 ? 'multi-event' : ''
+          ].filter(Boolean))],
+          width: Math.round(sourceWidth || 0),
+          height: Math.round(sourceHeight || 0),
+          sessionId: autoSessionId
+        }
+      });
+      if (pending.feedId) updateAutoFeedItem(pending.feedId, 'Saved');
+      window.dispatchEvent(new CustomEvent('snapx:autoclip-saved', { detail: item }));
+      toast('AutoClip saved', {
+        type: 'success',
+        detail: `${confidenceLabel(pending.confidence)} · ${pending.label} · ${Math.max(1, Math.round(result.durationMs / 1000))}s`
+      });
+    } catch (error) {
+      if (pending.feedId) updateAutoFeedItem(pending.feedId, 'Failed');
+      toast('AutoClip save failed', { type: 'error', detail: error.message });
+    } finally {
+      autoSaving = false;
+      updateAutoStatus();
+    }
+  }
+
+  function queueAutoSave(pending, options = {}) {
+    autoSaveChain = autoSaveChain
+      .then(() => saveAutoPending(pending, options))
+      .catch(() => {});
+    return autoSaveChain;
+  }
+
+  function handleAutoDetected(event) {
+    if (!recording || paused || mode !== 'auto' || !event) return;
+    if (!autoSettings.autoSave) {
+      pushAutoFeed(event, 'Detection only');
+      setAutoStatus('Detection only · auto-save off', 'gold');
+      return;
+    }
+    if (autoPending) {
+      autoPending.events.push(event);
+      autoPending.confidence = Math.max(autoPending.confidence, event.confidence);
+      if (event.type === 'loud') {
+        autoPending.trigger = 'loud';
+        autoPending.label = 'Loud reaction';
+      }
+      if (event.confidence > (autoPending.thumbConfidence || 0)) {
+        autoPending.thumb = captureAutoThumbnail();
+        autoPending.thumbConfidence = event.confidence;
+      }
+      updateAutoFeedItem(autoPending.feedId, `Capturing · ${autoPending.events.length} signals`);
+      return;
+    }
+    const feedId = pushAutoFeed(event, `Capturing ${autoSettings.postRollSeconds}s aftermath…`);
+    const pending = {
+      trigger: event.type === 'loud' ? 'loud' : 'audio',
+      label: event.label,
+      confidence: event.confidence,
+      thumb: captureAutoThumbnail(),
+      thumbConfidence: event.confidence,
+      preSeconds: autoSettings.preRollSeconds,
+      postSeconds: autoSettings.postRollSeconds,
+      events: [event],
+      feedId,
+      manualSeconds: null,
+      timer: null
+    };
+    autoPending = pending;
+    updateAutoStatus();
+    pending.timer = setTimeout(() => {
+      if (autoPending === pending) autoPending = null;
+      queueAutoSave(pending);
+    }, autoSettings.postRollSeconds * 1000);
+  }
+
+  function markAutoEvent({ label, trigger, seconds } = {}) {
+    if (mode !== 'auto' || !recording) {
+      toast('Start the AutoClip watcher first', { type: 'info', detail: 'Open AutoClip and start the rolling buffer.' });
+      return;
+    }
+    if (paused) {
+      toast('AutoClip is paused', { type: 'info', detail: 'Resume the watcher before marking a highlight.' });
+      return;
+    }
+    const custom = autoCustomInput?.value.trim() || '';
+    const chosen = label || custom || autoLabelSelect?.value || 'Manual highlight';
+    const kind = trigger || (chosen === 'Manual highlight' ? 'manual' : 'custom');
+    if (autoPending) {
+      if (autoPending.timer) clearTimeout(autoPending.timer);
+      const pending = autoPending;
+      autoPending = null;
+      queueAutoSave(pending, { force: true });
+    }
+    const feedId = pushAutoFeed({ type: kind, label: chosen, confidence: 5 }, seconds ? 'Saving clip…' : 'Capturing 3s aftermath…');
+    const pending = {
+      trigger: kind,
+      label: chosen,
+      confidence: 5,
+      thumb: captureAutoThumbnail(),
+      thumbConfidence: 5,
+      preSeconds: autoSettings.preRollSeconds,
+      postSeconds: Math.min(3, autoSettings.postRollSeconds),
+      events: [],
+      feedId,
+      manualSeconds: seconds || null,
+      timer: null
+    };
+    if (autoCustomInput) autoCustomInput.value = '';
+    if (seconds) {
+      queueAutoSave(pending, { force: true });
+      return;
+    }
+    autoPending = pending;
+    updateAutoStatus();
+    pending.timer = setTimeout(() => {
+      if (autoPending === pending) autoPending = null;
+      queueAutoSave(pending);
+    }, pending.postSeconds * 1000);
+  }
+
   function applyModeOptions() {
     const gif = mode === 'gif';
-    fillSelect(fpsSelect, gif ? GIF_FPS_OPTIONS : VIDEO_FPS_OPTIONS, gif ? '12' : '60');
+    const replay = mode === 'auto';
+    fillSelect(
+      fpsSelect,
+      gif ? GIF_FPS_OPTIONS : replay ? [['30', '30 fps · AutoClip'], ['24', '24 fps · Cinematic']] : VIDEO_FPS_OPTIONS,
+      gif ? '12' : replay ? '30' : '60'
+    );
     fillSelect(qualitySelect, gif
       ? [['large', 'Large · 1080 px'], ['medium', 'Medium · 760 px'], ['small', 'Small · 480 px']]
-      : [['high', 'High · 12 Mbps'], ['balanced', 'Balanced · 7 Mbps'], ['small', 'Compact · 3.5 Mbps']],
-    gif ? 'medium' : 'high');
-    qualityLabelEl.textContent = gif ? GIF_QUALITY_LABELS[qualitySelect.value] : VIDEO_QUALITY_LABELS[qualitySelect.value];
+      : replay
+        ? [['auto', 'AutoClip · 8 Mbps'], ['small', 'Compact · 3.5 Mbps']]
+        : [['high', 'High · 12 Mbps'], ['balanced', 'Balanced · 7 Mbps'], ['small', 'Compact · 3.5 Mbps']],
+    gif ? 'medium' : replay ? 'auto' : 'high');
+    qualityLabelEl.textContent = gif
+      ? GIF_QUALITY_LABELS[qualitySelect.value]
+      : replay ? AUTO_QUALITY_LABELS[qualitySelect.value] : VIDEO_QUALITY_LABELS[qualitySelect.value];
   }
 
   function updateMicStatus() {
@@ -469,20 +910,48 @@ export async function openRecorder(ctx, initialMode = 'video') {
     if (recording) return;
     mode = next;
     modal.modal.querySelectorAll('[data-recorder-mode] button').forEach((button) => button.classList.toggle('active', button.dataset.mode === mode));
-    formatEl.textContent = mode === 'gif' ? 'Animated GIF' : 'WebM · VP9';
+    formatEl.textContent = mode === 'gif'
+      ? 'Animated GIF'
+      : mode === 'replay' ? 'WebM · VP9 · replay' : mode === 'auto' ? 'WebM · VP9 · AutoClip' : 'WebM · VP9';
     applyModeOptions();
     updateMicStatus();
     updateSystemStatus();
     updateAudioSummary();
     updateNoiseUI();
     updateEffectsSummary();
-    chaptersSection.hidden = mode === 'gif';
+    chaptersSection.hidden = mode === 'gif' || mode === 'replay' || mode === 'auto';
     clickToggle.disabled = mode === 'gif';
     keysToggle.disabled = mode === 'gif';
     clickToggle.classList.toggle('disabled', mode === 'gif');
     keysToggle.classList.toggle('disabled', mode === 'gif');
-    startBtn.innerHTML = `${icon(mode === 'gif' ? 'gif' : 'record', 16)} Start ${mode === 'gif' ? 'GIF' : 'recording'}`;
-    modal.modal.querySelector('.modal-title').textContent = mode === 'gif' ? 'Record a GIF' : 'Record your screen';
+    startBtn.innerHTML = startButtonMarkup();
+    const title = mode === 'gif'
+      ? 'Record a GIF'
+      : mode === 'replay' ? 'Instant replay' : mode === 'auto' ? 'AutoClip watcher' : 'Record your screen';
+    const subtitle = mode === 'gif'
+      ? 'Short, shareable clips with no cloud upload.'
+      : mode === 'replay'
+        ? 'Keep the last 30 seconds in memory and save a clip when something happens.'
+        : mode === 'auto'
+          ? 'A local rolling buffer that saves highlights when audio spikes or you mark a moment.'
+          : 'Crisp, local-first recording. Nothing leaves your device.';
+    modal.modal.querySelector('.modal-title').textContent = title;
+    const subtitleEl = modal.modal.querySelector('.modal-sub');
+    if (subtitleEl) subtitleEl.textContent = subtitle;
+    placeholderCopy.textContent = mode === 'replay'
+      ? 'Start the buffer, then save the last 10 or 30 seconds anytime.'
+      : mode === 'auto'
+        ? 'Start the watcher, then minimize SnapX and play. Highlights save automatically.'
+        : mode === 'gif'
+          ? 'Choose a display, then record a short GIF.'
+          : 'Choose a display, then start recording.';
+    resetClipPanel();
+    if (autoPanel) autoPanel.hidden = mode !== 'auto';
+    if (mode === 'auto') {
+      syncAutoControls();
+      renderAutoFeed();
+      updateAutoStatus();
+    }
   }
 
   function renderChapters() {
@@ -510,12 +979,12 @@ export async function openRecorder(ctx, initialMode = 'video') {
   function resetRecorderControls() {
     startBtn.hidden = Boolean(savedResult);
     startBtn.disabled = false;
-    startBtn.innerHTML = `${icon(mode === 'gif' ? 'gif' : 'record', 16)} Start ${mode === 'gif' ? 'GIF' : 'recording'}`;
+    startBtn.innerHTML = startButtonMarkup();
     stopBtn.hidden = true;
     stopBtn.disabled = false;
     pauseBtn.hidden = true;
     pauseBtn.disabled = false;
-    pauseBtn.innerHTML = `${icon('pause', 15)} Pause`;
+    pauseBtn.innerHTML = mode === 'auto' ? `${icon('pause', 15)} Pause watcher` : `${icon('pause', 15)} Pause`;
     chapterQuickBtn.hidden = true;
     chapterQuickBtn.disabled = false;
     displaySelect.disabled = false;
@@ -537,6 +1006,20 @@ export async function openRecorder(ctx, initialMode = 'video') {
     modeSwitch.classList.remove('disabled');
     cancelBtn.hidden = false;
     webcamPreview.hidden = !webcamPreferred;
+    autoBufferSelect.disabled = false;
+    autoSensitivitySelect.disabled = false;
+    autoBeforeSelect.disabled = false;
+    autoAfterSelect.disabled = false;
+    autoAudioToggle.disabled = false;
+    autoLoudToggle.disabled = false;
+    autoSaveToggle.disabled = false;
+    autoLabelSelect.disabled = false;
+    autoCustomInput.disabled = false;
+    autoGameInput.disabled = false;
+    autoMarkBtn.disabled = false;
+    resetClipPanel();
+    if (mode === 'auto') resetAutoPanel();
+    if (autoPanel) autoPanel.hidden = mode !== 'auto';
     updateMicStatus();
     updateSystemStatus();
     updateAudioSummary();
@@ -563,10 +1046,34 @@ export async function openRecorder(ctx, initialMode = 'video') {
     chapterAddBtn.disabled = false;
     modeSwitch.classList.add('disabled');
     cancelBtn.hidden = true;
+    clipsPanel.hidden = mode === 'gif' || mode === 'auto';
+    if (autoPanel) autoPanel.hidden = mode !== 'auto';
+    autoBufferSelect.disabled = true;
+    autoSensitivitySelect.disabled = true;
+    autoBeforeSelect.disabled = true;
+    autoAfterSelect.disabled = true;
+    autoAudioToggle.disabled = true;
+    autoLoudToggle.disabled = true;
+    autoSaveToggle.disabled = true;
+    autoLabelSelect.disabled = false;
+    autoCustomInput.disabled = false;
+    autoGameInput.disabled = true;
+    autoMarkBtn.disabled = false;
+    stopBtn.innerHTML = mode === 'replay'
+      ? `${icon('stop', 15)} Stop buffer`
+      : mode === 'auto' ? `${icon('stop', 15)} Stop watcher` : `${icon('stop', 15)} Stop &amp; save`;
+    pauseBtn.innerHTML = mode === 'replay'
+      ? `${icon('pause', 15)} Pause buffer`
+      : mode === 'auto' ? `${icon('pause', 15)} Pause watcher` : `${icon('pause', 15)} Pause`;
+    lastClipSecond = -1;
+    updateClipStatus();
+    updateAutoStatus();
   }
 
   function updateQualityLabel() {
-    qualityLabelEl.textContent = mode === 'gif' ? GIF_QUALITY_LABELS[qualitySelect.value] : VIDEO_QUALITY_LABELS[qualitySelect.value];
+    qualityLabelEl.textContent = mode === 'gif'
+      ? GIF_QUALITY_LABELS[qualitySelect.value]
+      : mode === 'auto' ? AUTO_QUALITY_LABELS[qualitySelect.value] : VIDEO_QUALITY_LABELS[qualitySelect.value];
   }
 
   async function refreshCameras() {
@@ -687,6 +1194,8 @@ export async function openRecorder(ctx, initialMode = 'video') {
     timer = setInterval(() => {
       const elapsed = activeElapsed();
       timerEl.textContent = formatDuration(elapsed);
+      updateClipStatus();
+      updateAutoStatus();
       if (mode === 'gif' && elapsed > 15000) {
         stopRecording(true);
       }
@@ -859,7 +1368,7 @@ export async function openRecorder(ctx, initialMode = 'video') {
     compositeContext = compositeCanvas.getContext('2d');
     compositeStream = compositeCanvas.captureStream(fps);
     compositeActive = true;
-    if (mode === 'video') {
+    if (mode !== 'gif') {
       const tick = () => {
         if (!compositeActive) return;
         drawCompositeFrame();
@@ -925,13 +1434,26 @@ export async function openRecorder(ctx, initialMode = 'video') {
   function startMeters() {
     if (meterTimer) clearInterval(meterTimer);
     meterTimer = setInterval(() => {
-      micMeter.style.width = `${Math.round(readMeter(micAnalyser) * 100)}%`;
-      systemMeter.style.width = `${Math.round(readMeter(systemAnalyser) * 100)}%`;
+      const micLevel = readMeter(micAnalyser);
+      const systemLevel = readMeter(systemAnalyser);
+      micMeter.style.width = `${Math.round(micLevel * 100)}%`;
+      systemMeter.style.width = `${Math.round(systemLevel * 100)}%`;
+      if (mode === 'auto' && recording && !paused) {
+        const now = performance.now();
+        if (autoSettings.detectLoud && autoMicDetector && micAnalyser) {
+          const event = autoMicDetector.push(micLevel, now);
+          if (event) handleAutoDetected(event);
+        }
+        if (autoSettings.detectAudio && autoSystemDetector && systemAnalyser) {
+          const event = autoSystemDetector.push(systemLevel, now);
+          if (event) handleAutoDetected(event);
+        }
+      }
     }, 90);
   }
 
   function handleInputEvent(event) {
-    if (!recording || paused || mode !== 'video' || !displayInfo?.bounds?.width || !displayInfo?.bounds?.height) return;
+    if (!recording || paused || mode === 'gif' || !displayInfo?.bounds?.width || !displayInfo?.bounds?.height) return;
     if (event.type === 'click' && clickPreferred) {
       const scaleX = sourceWidth / displayInfo.bounds.width;
       const scaleY = sourceHeight / displayInfo.bounds.height;
@@ -986,8 +1508,10 @@ export async function openRecorder(ctx, initialMode = 'video') {
     const quality = qualitySelect.value;
     const fps = mode === 'gif'
       ? Math.max(5, Math.min(15, Number(fpsSelect.value) || 12))
-      : Math.max(10, Math.min(120, Number(fpsSelect.value) || 60));
-    const wantsSystemAudio = mode === 'video' && systemPreferred;
+      : mode === 'auto'
+        ? Math.max(10, Math.min(30, Number(fpsSelect.value) || 30))
+        : Math.max(10, Math.min(120, Number(fpsSelect.value) || 60));
+    const wantsSystemAudio = mode !== 'gif' && systemPreferred;
     try {
       await window.snapx.recordings.setSource(Number(displayId));
       displayInfo = await window.snapx.recordings.displayInfo().catch(() => null);
@@ -1017,8 +1541,22 @@ export async function openRecorder(ctx, initialMode = 'video') {
       recording = true;
       chunks = [];
       gifFrames = [];
+      if (mode !== 'gif') {
+        const autoMode = mode === 'auto';
+        clipBuffer = new WebmClipBuffer({
+          maxSeconds: autoMode ? autoSettings.bufferSeconds : 30,
+          maxBytes: autoMode
+            ? Math.max(80_000_000, autoSettings.bufferSeconds * 1_200_000 + 40_000_000)
+            : 320_000_000
+        });
+        window.snapx.recordings.setClipActive(true).catch(() => {});
+        window.snapx.recordings.setAutoActive(autoMode).catch(() => {});
+      } else {
+        window.snapx.recordings.setClipActive(false).catch(() => {});
+        window.snapx.recordings.setAutoActive(false).catch(() => {});
+      }
 
-      if (mode === 'video') {
+      if (mode !== 'gif') {
         if (micPreferred) {
           try {
             micStream = await navigator.mediaDevices.getUserMedia({
@@ -1052,20 +1590,31 @@ export async function openRecorder(ctx, initialMode = 'video') {
           videoTrack = compositeStream.getVideoTracks()[0];
         }
         recordStream = new MediaStream([videoTrack, ...audioTracks]);
-        const bitrate = Math.min(24_000_000, Math.round((VIDEO_BITRATES[quality] || VIDEO_BITRATES.high) * (fps >= 120 ? 1.6 : 1)));
+        const qualityBitrate = VIDEO_BITRATES[quality] || VIDEO_BITRATES.high;
+        const bitrate = mode === 'auto'
+          ? Math.min(8_000_000, qualityBitrate)
+          : Math.min(24_000_000, Math.round(qualityBitrate * (fps >= 120 ? 1.6 : 1)));
         recorder = new MediaRecorder(recordStream, {
           mimeType: supportedMime(audioTracks.length > 0),
           videoBitsPerSecond: bitrate
         });
         recorder.ondataavailable = (event) => {
-          if (event.data?.size) chunks.push(event.data);
+          if (mode !== 'replay' && mode !== 'auto' && event.data?.size) chunks.push(event.data);
+          if (clipBuffer && event.data?.size) clipBuffer.push(event.data).catch(() => {});
         };
         recorder.start(250);
         const audioParts = [];
         if (micStream) audioParts.push('mic');
         if (stream.getAudioTracks().length) audioParts.push('system');
-        formatEl.textContent = `WebM · VP9${audioParts.length ? ' + audio' : ''}`;
+        formatEl.textContent = `WebM · VP9${audioParts.length ? ' + audio' : ''}${mode === 'replay' ? ' · replay' : mode === 'auto' ? ' · AutoClip' : ''}`;
         audioEl.textContent = audioParts.length ? audioParts.map((part) => part === 'mic' ? 'Microphone' : 'System').join(' + ') : 'No audio';
+        if (mode === 'auto') {
+          autoSystemDetector = new AudioEventDetector({ sensitivity: autoSettings.sensitivity, kind: 'audio', cooldownMs: 7000 });
+          autoMicDetector = new AudioEventDetector({ sensitivity: autoSettings.sensitivity, kind: 'loud', cooldownMs: 9000 });
+          autoFeedItems = [];
+          renderAutoFeed();
+          updateAutoStatus();
+        }
         startMeters();
         if (clickPreferred || keysPreferred) await startInputCapture();
       } else {
@@ -1094,11 +1643,23 @@ export async function openRecorder(ctx, initialMode = 'video') {
       startBtn.hidden = true;
       stopBtn.hidden = false;
       pauseBtn.hidden = false;
-      chapterQuickBtn.hidden = mode === 'gif';
+      chapterQuickBtn.hidden = mode === 'gif' || mode === 'replay' || mode === 'auto';
       lockRecorderControls();
       startTimer();
-      toast(mode === 'gif' ? 'GIF recording started' : 'Screen recording started', { type: 'info' });
+      if (mode === 'replay') {
+        toast('Instant replay is buffering', { type: 'success', detail: 'Minimize SnapX and use the clip shortcuts whenever something happens.' });
+      } else if (mode === 'auto') {
+        toast('AutoClip is watching', {
+          type: 'success',
+          detail: 'Keep SnapX minimized. Highlights save automatically, or mark one with the AutoClip shortcut.'
+        });
+      } else {
+        toast(mode === 'gif' ? 'GIF recording started' : 'Screen recording started', { type: 'info' });
+      }
     } catch (error) {
+      window.snapx.recordings.setClipActive(false).catch(() => {});
+      window.snapx.recordings.setAutoActive(false).catch(() => {});
+      clipBuffer = null;
       cleanupStream();
       resetRecorderControls();
       toast(error.message || 'Could not start recording', { type: 'error', detail: 'Screen recording permission may be required.' });
@@ -1108,6 +1669,13 @@ export async function openRecorder(ctx, initialMode = 'video') {
   async function stopRecording(save = true) {
     if (!recording || finishing) return;
     finishing = true;
+    if (mode === 'auto' && autoPending) {
+      if (autoPending.timer) clearTimeout(autoPending.timer);
+      const pending = autoPending;
+      autoPending = null;
+      await queueAutoSave(pending, { force: true });
+    }
+    if (mode === 'auto') await autoSaveChain.catch(() => {});
     recording = false;
     const elapsed = paused ? pausedAt - startedAt - pausedTotal : performance.now() - startedAt - pausedTotal;
     if (timer) clearInterval(timer);
@@ -1168,6 +1736,26 @@ export async function openRecorder(ctx, initialMode = 'video') {
         await ctx.refreshGallery?.();
         showSavedResult(modal, response, dataUrl, elapsed, 'GIF');
         toast('GIF saved to library', { type: 'success', detail: formatBytes(blob.size) });
+      } else if (mode === 'replay') {
+        await new Promise((resolve) => {
+          if (!recorder || recorder.state === 'inactive') {
+            resolve();
+            return;
+          }
+          recorder.onstop = resolve;
+          recorder.stop();
+        });
+        toast('Replay buffer stopped', { type: 'info', detail: 'No full recording was saved. Any clips you captured are in Videos.' });
+      } else if (mode === 'auto') {
+        await new Promise((resolve) => {
+          if (!recorder || recorder.state === 'inactive') {
+            resolve();
+            return;
+          }
+          recorder.onstop = resolve;
+          recorder.stop();
+        });
+        toast('AutoClip watcher stopped', { type: 'info', detail: 'Saved highlights are in the AutoClip library.' });
       } else {
         await new Promise((resolve) => {
           if (!recorder || recorder.state === 'inactive') {
@@ -1205,6 +1793,14 @@ export async function openRecorder(ctx, initialMode = 'video') {
       stopBtn.innerHTML = `${icon('stop', 15)} Stop & save`;
     } finally {
       finishing = false;
+      clipBuffer = null;
+      clipSaving = false;
+      autoPending = null;
+      autoSaving = false;
+      autoSystemDetector = null;
+      autoMicDetector = null;
+      window.snapx.recordings.setClipActive(false).catch(() => {});
+      window.snapx.recordings.setAutoActive(false).catch(() => {});
       cleanupStream();
       live.hidden = true;
       resetRecorderControls();
@@ -1213,6 +1809,42 @@ export async function openRecorder(ctx, initialMode = 'video') {
       } else {
         cancelBtn.hidden = true;
       }
+    }
+  }
+
+  async function saveClip(seconds) {
+    if (mode === 'gif' || !recording || !clipBuffer) {
+      toast('Start a recording or replay buffer first', { type: 'info', detail: 'Clips are available while Video or Replay is recording.' });
+      return;
+    }
+    if (clipSaving) return;
+    clipSaving = true;
+    clipButtons.forEach((button) => { button.disabled = true; });
+    setClipStatus(`Saving ${seconds}s…`, 'gold');
+    try {
+      const result = await clipBuffer.build(seconds);
+      if (!result.bytes?.length || result.durationMs < 400) {
+        throw new Error('Wait a moment for the video buffer to fill.');
+      }
+      const actualSeconds = Math.max(1, Math.round(result.durationMs / 1000));
+      const response = await window.snapx.recordings.saveClip({
+        bytes: result.bytes,
+        extension: 'webm',
+        title: `Clip · ${actualSeconds}s · ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`,
+        duration: Math.round(result.durationMs)
+      });
+      const short = actualSeconds < seconds - 1;
+      toast(short ? 'Clip saved · buffer was still filling' : 'Clip saved', {
+        type: 'success',
+        detail: `${actualSeconds}s · ${formatBytes(result.bytes.length)} · ${response.filePath || 'Videos folder'}`
+      });
+    } catch (error) {
+      toast('Could not save clip', { type: 'error', detail: error.message });
+    } finally {
+      clipSaving = false;
+      clipButtons.forEach((button) => { button.disabled = false; });
+      lastClipSecond = -1;
+      updateClipStatus();
     }
   }
 
@@ -1291,7 +1923,7 @@ export async function openRecorder(ctx, initialMode = 'video') {
     }
   }
 
-  applyModeOptions();
+  setMode(mode);
   updateMicStatus();
   updateSystemStatus();
   updateAudioSummary();
@@ -1310,6 +1942,16 @@ export async function openRecorder(ctx, initialMode = 'video') {
   });
 
   qualitySelect.addEventListener('change', updateQualityLabel);
+
+  autoBufferSelect.addEventListener('change', () => commitAutoSettings({ bufferSeconds: Number(autoBufferSelect.value) }));
+  autoSensitivitySelect.addEventListener('change', () => commitAutoSettings({ sensitivity: autoSensitivitySelect.value }));
+  autoBeforeSelect.addEventListener('change', () => commitAutoSettings({ preRollSeconds: Number(autoBeforeSelect.value) }));
+  autoAfterSelect.addEventListener('change', () => commitAutoSettings({ postRollSeconds: Number(autoAfterSelect.value) }));
+  autoAudioToggle.addEventListener('click', () => commitAutoSettings({ detectAudio: !autoSettings.detectAudio }));
+  autoLoudToggle.addEventListener('click', () => commitAutoSettings({ detectLoud: !autoSettings.detectLoud }));
+  autoSaveToggle.addEventListener('click', () => commitAutoSettings({ autoSave: !autoSettings.autoSave }));
+  autoGameInput.addEventListener('change', () => commitAutoSettings({ game: autoGameInput.value }));
+  autoMarkBtn.addEventListener('click', () => markAutoEvent());
 
   micToggle.addEventListener('click', () => {
     if (recording) return;
@@ -1426,10 +2068,31 @@ export async function openRecorder(ctx, initialMode = 'video') {
   });
 
   startBtn.addEventListener('click', startRecording);
-  stopBtn.addEventListener('click', () => stopRecording(true));
+  stopBtn.addEventListener('click', () => stopRecording(mode === 'replay' || mode === 'auto' ? false : true));
   pauseBtn.addEventListener('click', () => setPaused(!paused));
+  clipButtons.forEach((button) => {
+    button.addEventListener('click', () => saveClip(Number(button.dataset.clipSave) === 30 ? 30 : 10));
+  });
+  clipUnsubscribe = window.snapx.recordings.onClipRequest((payload) => {
+    const seconds = Number(payload?.seconds) === 30 ? 30 : 10;
+    if (recording && clipBuffer) {
+      if (mode === 'auto') markAutoEvent({ seconds });
+      else saveClip(seconds);
+    } else {
+      toast('Instant replay is off', { type: 'info', detail: 'Start the replay buffer from Record → Replay.' });
+    }
+  });
+  autoMarkUnsubscribe = window.snapx.recordings.onAutoMark(() => {
+    if (mode === 'auto' && recording) markAutoEvent();
+    else toast('AutoClip is off', { type: 'info', detail: 'Start the AutoClip watcher from the AutoClip page.' });
+  });
   cancelBtn.addEventListener('click', async () => {
     if (recording) {
+      if (mode === 'replay' || mode === 'auto') {
+        await stopRecording(false);
+        modal.close();
+        return;
+      }
       const yes = await confirmDialog({ title: 'Stop recording?', message: 'The current recording will be discarded.', confirmLabel: 'Discard', danger: true });
       if (yes) {
         await stopRecording(false);
@@ -1455,14 +2118,24 @@ export async function openRecorder(ctx, initialMode = 'video') {
     }
     if (event.key === 'Escape' && recording) {
       event.preventDefault();
-      stopRecording(true);
+      stopRecording(mode === 'replay' || mode === 'auto' ? false : true);
     }
   };
   document.addEventListener('keydown', keyHandler);
   modal.onClose = async () => {
     document.removeEventListener('keydown', keyHandler);
     window.removeEventListener('resize', updateWebcamPreviewStyle);
+    if (clipUnsubscribe) {
+      clipUnsubscribe();
+      clipUnsubscribe = null;
+    }
+    if (autoMarkUnsubscribe) {
+      autoMarkUnsubscribe();
+      autoMarkUnsubscribe = null;
+    }
     if (recording) await stopRecording(false);
+    window.snapx.recordings.setClipActive(false).catch(() => {});
+    window.snapx.recordings.setAutoActive(false).catch(() => {});
     cleanupStream();
     stopWebcamStream();
     webcamVideo?.remove();

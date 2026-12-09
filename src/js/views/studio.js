@@ -13,7 +13,7 @@ import {
   samplePaletteFromImage,
   setBusy
 } from '../ui.js';
-import { state, captures, getCapture } from '../state.js';
+import { state, captures, getCapture, getAiStatus } from '../state.js';
 import { AI_TOOLS, DEMO_AI_RESULTS } from '../data.js';
 
 const LOCAL_TOOLS = new Set(['colors', 'upscale', 'qr']);
@@ -54,8 +54,8 @@ function demoBanner(action) {
   return `
     <div class="ai-demo-banner">
       ${icon('sparkle', 14)}
-      <div><b>Demo preview</b><span>This is a labeled sample result, not generated from your selected capture. Connect an OpenAI key for live analysis.</span></div>
-      <button class="btn btn-sm btn-secondary" data-ai-connect type="button">Connect key</button>
+      <div><b>Demo preview</b><span>This is a labeled sample result, not generated from your selected capture. Connect OpenAI or a local server for live analysis.</span></div>
+      <button class="btn btn-sm btn-secondary" data-ai-connect type="button">Set up AI</button>
     </div>
   `;
 }
@@ -92,7 +92,7 @@ function emptyResult() {
         <button data-suggest="colors" type="button">${icon('themes', 14)} <span><b>Color palette</b><small>Real local extraction</small></span></button>
       </div>
       ${historyMarkup()}
-      <div class="ai-privacy-note">${icon('lock', 12)} Local tools run on-device. Cloud AI is optional and only runs when you connect a key.</div>
+      <div class="ai-privacy-note">${icon('lock', 12)} Local tools run on-device. AI analysis is optional and sends the image only to the provider you configure.</div>
     </div>
   `;
 }
@@ -117,7 +117,7 @@ function renderOcrResult(text, live) {
         <button class="btn btn-primary" data-copy-ocr type="button">${icon('copy', 14)} Copy all text</button>
         <button class="btn btn-secondary" data-replace-capture-title type="button">${icon('type', 14)} Use first line as title</button>
       </div>
-      <div class="ai-result-foot">${icon(live ? 'bolt' : 'info', 11)} ${live ? 'Extracted by OpenAI vision.' : 'Sample text for demonstration only.'}</div>
+      <div class="ai-result-foot">${icon(live ? 'bolt' : 'info', 11)} ${live ? 'Extracted by AI vision.' : 'Sample text for demonstration only.'}</div>
     </div>
   `;
 }
@@ -142,7 +142,7 @@ function renderSummaryResult(data, live) {
         <button class="btn btn-primary" data-apply-summary type="button">${icon('check', 14)} Apply to capture</button>
         <button class="btn btn-secondary" data-copy-summary type="button">${icon('copy', 14)} Copy summary</button>
       </div>
-      <div class="ai-result-foot">${icon(live ? 'bolt' : 'info', 11)} ${live ? 'Analyzed live with OpenAI vision.' : 'Sample analysis for demonstration only.'}</div>
+      <div class="ai-result-foot">${icon(live ? 'bolt' : 'info', 11)} ${live ? 'Analyzed live with AI vision.' : 'Sample analysis for demonstration only.'}</div>
     </div>
   `;
 }
@@ -270,7 +270,7 @@ function renderError(message) {
       <div class="notice notice-error">${icon('alert', 15)} ${escapeHtml(message)}</div>
       <div class="ai-result-actions">
         <button class="btn btn-secondary" data-ai-retry type="button">${icon('rotate', 14)} Try again</button>
-        <button class="btn btn-primary" data-ai-connect type="button">${icon('key', 14)} Connect OpenAI</button>
+        <button class="btn btn-primary" data-ai-connect type="button">${icon('key', 14)} AI settings</button>
       </div>
     </div>
   `;
@@ -303,20 +303,23 @@ export function renderStudio(ctx, root, params = {}) {
   let lastResult = null;
   let lastLive = false;
   let lastData = null;
-  const liveAvailable = Boolean(state.settings?.secrets?.openaiKey);
+  const aiStatus = getAiStatus(state.settings);
+  const liveAvailable = aiStatus.ready;
+  const aiProviderLabel = aiStatus.provider === 'local' ? 'Local AI' : 'OpenAI';
+  const aiVisionLabel = aiStatus.provider === 'local' ? 'Local vision' : 'OpenAI vision';
 
   const renderPage = () => {
     root.innerHTML = `
       <div class="page ai-page">
         <div class="page-head">
           <div class="page-head-copy">
-            <div class="eyebrow"><span class="eyebrow-dot"></span>AI Studio<span class="line"></span>${liveAvailable ? 'OpenAI connected' : 'Demo previews ready'}</div>
+            <div class="eyebrow"><span class="eyebrow-dot"></span>AI Studio<span class="line"></span>${liveAvailable ? `${aiProviderLabel} connected` : 'Demo previews ready'}</div>
             <h1 class="page-title">Screenshots that <span class="grad">explain themselves.</span></h1>
-            <p class="page-sub">Extract text, summarize, find secrets, pull code and colors. Local tools run instantly; cloud AI is optional.</p>
+            <p class="page-sub">Extract text, summarize, find secrets, pull code and colors. Local tools run instantly; cloud or local AI is optional.</p>
           </div>
           <div class="page-actions">
             <span class="pill ${liveAvailable ? 'green' : 'gold'}">${icon(liveAvailable ? 'bolt' : 'sparkle', 11)} ${liveAvailable ? 'Live AI enabled' : 'Demo mode'}</span>
-            <button class="btn btn-secondary" data-ai-connect type="button">${icon('key', 14)} ${liveAvailable ? 'AI settings' : 'Connect OpenAI'}</button>
+            <button class="btn btn-secondary" data-ai-connect type="button">${icon('key', 14)} ${liveAvailable ? 'AI settings' : 'Set up AI'}</button>
             <button class="btn btn-primary" data-run-tool type="button">${icon(toolMeta(activeTool).icon, 14)} Run ${escapeHtml(toolMeta(activeTool).name)}</button>
           </div>
         </div>
@@ -347,8 +350,8 @@ export function renderStudio(ctx, root, params = {}) {
               `).join('')}
             </div>
             <div class="ai-rail-foot">
-              <span class="mini-note">${icon('lock', 11)} ${liveAvailable ? 'Encrypted key' : 'No key connected'}</span>
-              <button data-ai-connect type="button">${liveAvailable ? 'Manage' : 'Connect'} ${icon('arrowRight', 10)}</button>
+              <span class="mini-note">${icon('lock', 11)} ${liveAvailable ? (aiStatus.provider === 'local' ? 'Local server' : 'Encrypted key') : 'No AI configured'}</span>
+              <button data-ai-connect type="button">${liveAvailable ? 'Manage' : 'Set up'} ${icon('arrowRight', 10)}</button>
             </div>
           </aside>
 
@@ -397,13 +400,13 @@ export function renderStudio(ctx, root, params = {}) {
               <p>${escapeHtml(toolMeta(activeTool).description)}</p>
             </div>
             <div class="ai-tool-detail-meta">
-              <span class="pill ${LOCAL_TOOLS.has(activeTool) ? 'green' : 'gold'}">${icon(LOCAL_TOOLS.has(activeTool) ? 'bolt' : 'sparkle', 10)} ${LOCAL_TOOLS.has(activeTool) ? 'On-device' : liveAvailable ? 'OpenAI vision' : 'Demo output'}</span>
+              <span class="pill ${LOCAL_TOOLS.has(activeTool) ? 'green' : 'gold'}">${icon(LOCAL_TOOLS.has(activeTool) ? 'bolt' : 'sparkle', 10)} ${LOCAL_TOOLS.has(activeTool) ? 'On-device' : liveAvailable ? aiVisionLabel : 'Demo output'}</span>
               <button class="btn btn-sm btn-primary" data-run-tool type="button">${icon(toolMeta(activeTool).icon, 13)} ${escapeHtml(toolMeta(activeTool).action)}</button>
             </div>
           </section>
           <section class="ai-prompt-card card">
             <div class="field">
-              <label class="field-label">Optional instruction <span class="field-hint">For cloud AI tools</span></label>
+              <label class="field-label">Optional instruction <span class="field-hint">For AI tools</span></label>
               <input class="input" data-ai-prompt placeholder="e.g. Focus on the pricing table, ignore navigation">
             </div>
           </section>
@@ -437,7 +440,7 @@ export function renderStudio(ctx, root, params = {}) {
       detail.querySelector('.ai-tool-detail-icon').innerHTML = icon(meta.icon, 19);
       detail.querySelector('h3').textContent = meta.name;
       detail.querySelector('p').textContent = meta.description;
-      detail.querySelector('.pill').innerHTML = `${icon(LOCAL_TOOLS.has(id) ? 'bolt' : 'sparkle', 10)} ${LOCAL_TOOLS.has(id) ? 'On-device' : liveAvailable ? 'OpenAI vision' : 'Demo output'}`;
+      detail.querySelector('.pill').innerHTML = `${icon(LOCAL_TOOLS.has(id) ? 'bolt' : 'sparkle', 10)} ${LOCAL_TOOLS.has(id) ? 'On-device' : liveAvailable ? aiVisionLabel : 'Demo output'}`;
       detail.querySelector('.pill').className = `pill ${LOCAL_TOOLS.has(id) ? 'green' : 'gold'}`;
       const runBtn = detail.querySelector('[data-run-tool]');
       runBtn.innerHTML = `${icon(meta.icon, 13)} ${escapeHtml(meta.action)}`;
@@ -555,8 +558,7 @@ export function renderStudio(ctx, root, params = {}) {
         const response = await window.snapx.ai.analyze({
           action,
           imageDataUrl: dataUrl,
-          prompt,
-          model: state.settings?.ai?.model || 'gpt-4o-mini'
+          prompt
         });
         if (!response.ok) {
           if (response.error === 'no-key') {

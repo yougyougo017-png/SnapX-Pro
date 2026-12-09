@@ -24,6 +24,7 @@ const path = require('node:path');
 const fs = require('node:fs');
 const fsp = fs.promises;
 const crypto = require('node:crypto');
+const { Readable } = require('node:stream');
 const { pathToFileURL } = require('node:url');
 const QRCode = require('qrcode');
 
@@ -85,17 +86,75 @@ let pinCascade = 0;
 let galleryDir = '';
 let recordingsDir = '';
 let galleryFile = '';
+let autoclipFile = '';
+let autoclipThumbsDir = '';
 let settingsFile = '';
 let secretsFile = '';
+let vaultFile = '';
 let settings = {};
 let secrets = {};
 let gallery = { items: [] };
+let autoclips = { items: [] };
 let overlaySession = null;
 let recordingDisplayId = null;
+let clipBufferActive = false;
+let autoClipActive = false;
 let inputHookActive = false;
 let inputHookStarted = false;
 let inputHookListenersReady = false;
 let inputHookKeyLabels = null;
+
+const VAULT_VERSION = 1;
+const VAULT_AAD = Buffer.from('SnapX-Pro-Vault-v1');
+const VAULT_AUTO_LOCK_MS = 5 * 60 * 1000;
+const VAULT_MAX_ENTRIES = 2000;
+const VAULT_CATEGORIES = new Set(['login', 'email', 'bank', 'social', 'work', 'other']);
+const VAULT_SCRYPT = { N: 32768, r: 8, p: 1, maxmem: 128 * 1024 * 1024 };
+const vaultState = {
+  key: null,
+  data: null,
+  salt: null,
+  timer: null,
+  failures: 0,
+  blockedUntil: 0
+};
+const pickedFileRoots = new Map();
+
+const FILE_IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.avif', '.bmp', '.svg', '.ico']);
+const FILE_VIDEO_EXTENSIONS = new Set(['.mp4', '.webm', '.mov', '.m4v', '.mkv', '.avi', '.wmv']);
+const FILE_AUDIO_EXTENSIONS = new Set(['.mp3', '.wav', '.ogg', '.m4a', '.aac', '.flac', '.opus']);
+const FILE_CODE_EXTENSIONS = new Set(['.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx', '.json', '.html', '.css', '.scss', '.py', '.rb', '.go', '.rs', '.java', '.cs', '.cpp', '.c', '.h', '.sh', '.ps1', '.yml', '.yaml', '.toml']);
+const FILE_ARCHIVE_EXTENSIONS = new Set(['.zip', '.rar', '.7z', '.tar', '.gz', '.bz2', '.xz']);
+const FILE_DOCUMENT_EXTENSIONS = new Set(['.pdf', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx', '.txt', '.md', '.rtf', '.csv']);
+const FILE_MIME_TYPES = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.avif': 'image/avif',
+  '.bmp': 'image/bmp',
+  '.svg': 'image/svg+xml',
+  '.ico': 'image/x-icon',
+  '.mp4': 'video/mp4',
+  '.webm': 'video/webm',
+  '.mov': 'video/quicktime',
+  '.m4v': 'video/x-m4v',
+  '.mkv': 'video/x-matroska',
+  '.mp3': 'audio/mpeg',
+  '.wav': 'audio/wav',
+  '.ogg': 'audio/ogg',
+  '.m4a': 'audio/mp4',
+  '.aac': 'audio/aac',
+  '.flac': 'audio/flac',
+  '.pdf': 'application/pdf',
+  '.json': 'application/json',
+  '.txt': 'text/plain; charset=utf-8',
+  '.md': 'text/markdown; charset=utf-8',
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8'
+};
 
 const updateState = {
   status: 'idle',
@@ -112,6 +171,7 @@ const updateState = {
 let updateCheckTimer = null;
 let updateStartupTimer = null;
 let updaterConfigured = false;
+let sensitiveClipboardTimer = null;
 
 const DEFAULT_SETTINGS = {
   version: 1,
@@ -144,11 +204,26 @@ const DEFAULT_SETTINGS = {
     region: 'CommandOrControl+Shift+1',
     full: 'CommandOrControl+Shift+2',
     window: 'CommandOrControl+Shift+3',
-    toolbar: 'CommandOrControl+Shift+4'
+    toolbar: 'CommandOrControl+Shift+4',
+    clip10: 'CommandOrControl+Shift+5',
+    clip30: 'CommandOrControl+Shift+6',
+    autoMark: 'CommandOrControl+Shift+7'
+  },
+  autoclip: {
+    bufferSeconds: 60,
+    preRollSeconds: 15,
+    postRollSeconds: 15,
+    sensitivity: 'balanced',
+    detectAudio: true,
+    detectLoud: true,
+    autoSave: true,
+    game: ''
   },
   ai: {
     provider: 'openai',
-    model: 'gpt-4o-mini'
+    model: 'gpt-4o-mini',
+    localBaseUrl: 'http://127.0.0.1:11434/v1',
+    localModel: 'llava'
   },
   updates: {
     autoCheck: true,
@@ -210,10 +285,14 @@ function ensureDirectories() {
   recordingsDir = path.join(app.getPath('videos'), 'SnapX Pro');
   const userData = app.getPath('userData');
   galleryFile = path.join(userData, 'gallery.json');
+  autoclipFile = path.join(userData, 'autoclip.json');
+  autoclipThumbsDir = path.join(userData, 'autoclip-thumbs');
   settingsFile = path.join(userData, 'settings.json');
   secretsFile = path.join(userData, 'secrets.json');
+  vaultFile = path.join(userData, 'vault.json');
   fs.mkdirSync(galleryDir, { recursive: true });
   fs.mkdirSync(recordingsDir, { recursive: true });
+  fs.mkdirSync(autoclipThumbsDir, { recursive: true });
   fs.mkdirSync(userData, { recursive: true });
 }
 
@@ -223,6 +302,9 @@ function loadState() {
   const rawGallery = readJsonSync(galleryFile, { items: [] });
   gallery = { items: Array.isArray(rawGallery.items) ? rawGallery.items : [] };
   gallery.items = gallery.items.filter((item) => item && item.fileName && fs.existsSync(path.join(galleryDir, item.fileName)));
+  const rawAutoClips = readJsonSync(autoclipFile, { items: [] });
+  autoclips = { items: Array.isArray(rawAutoClips.items) ? rawAutoClips.items : [] };
+  autoclips.items = autoclips.items.filter((item) => item && item.fileName && fs.existsSync(path.join(recordingsDir, item.fileName)));
 }
 
 function publicSettings() {
@@ -562,6 +644,60 @@ function restoreCaptureWindows() {
   }
 }
 
+let overlayRefocusTimer = null;
+
+function focusCaptureOverlay(notify = false) {
+  if (!overlayWindow || overlayWindow.isDestroyed()) return false;
+  overlayWindow.setAlwaysOnTop(true, 'screen-saver');
+  overlayWindow.moveTop();
+  overlayWindow.focus();
+  if (notify && !overlayWindow.webContents.isDestroyed()) {
+    overlayWindow.webContents.send('overlay:nudge');
+  }
+  return true;
+}
+
+function scheduleOverlayRefocus() {
+  if (!overlaySession || !overlayWindow || overlayWindow.isDestroyed()) return;
+  clearTimeout(overlayRefocusTimer);
+  overlayRefocusTimer = setTimeout(() => {
+    if (!overlaySession || !overlayWindow || overlayWindow.isDestroyed() || !overlayWindow.isVisible()) return;
+    overlayWindow.setAlwaysOnTop(true, 'screen-saver');
+    overlayWindow.moveTop();
+    overlayWindow.focus();
+  }, 120);
+  overlayRefocusTimer.unref?.();
+}
+
+let overlayShortcutAccelerators = [];
+
+function registerOverlayShortcuts() {
+  unregisterOverlayShortcuts();
+  const bindings = { Return: 'Enter', Escape: 'Escape' };
+  for (const [accelerator, key] of Object.entries(bindings)) {
+    try {
+      const registered = globalShortcut.register(accelerator, () => {
+        if (!overlaySession || !overlayWindow || overlayWindow.isDestroyed()) return;
+        overlayWindow.webContents.send('overlay:global-key', key);
+      });
+      if (registered) overlayShortcutAccelerators.push(accelerator);
+    } catch {
+      /* Accelerator is unavailable on this platform. */
+    }
+  }
+}
+
+function unregisterOverlayShortcuts() {
+  for (const accelerator of overlayShortcutAccelerators) {
+    try {
+      globalShortcut.unregister(accelerator);
+    } catch {
+      /* ignore */
+    }
+  }
+  overlayShortcutAccelerators = [];
+}
+
 function createMainWindow() {
   mainWindow = new BrowserWindow({
     width: 1440,
@@ -619,6 +755,7 @@ function createMainWindow() {
 
   mainWindow.on('closed', () => {
     mainWindow = null;
+    clearVaultSession('window-closed', false);
     if (toolbarWindow && !toolbarWindow.isDestroyed()) toolbarWindow.close();
   });
 
@@ -790,9 +927,16 @@ function createOverlayWindow(display, shot, mode) {
     });
     win.show();
     win.setBounds({ x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height });
+    win.moveTop();
     win.focus();
+    registerOverlayShortcuts();
+  });
+  win.on('blur', () => {
+    if (overlaySession && overlayWindow === win && !win.isDestroyed()) scheduleOverlayRefocus();
   });
   win.on('closed', () => {
+    clearTimeout(overlayRefocusTimer);
+    unregisterOverlayShortcuts();
     overlayWindow = null;
     if (overlaySession) {
       const sessionRef = overlaySession;
@@ -836,6 +980,7 @@ async function grabDisplay(displayId) {
 }
 
 async function captureRegion(mode = 'rect') {
+  if (focusCaptureOverlay(true)) return null;
   if (overlayWindow) return null;
   hideCaptureWindows();
   await wait(220);
@@ -860,14 +1005,27 @@ async function captureRegion(mode = 'rect') {
 
 function finishOverlay(result) {
   if (!overlaySession) return;
+  clearTimeout(overlayRefocusTimer);
+  unregisterOverlayShortcuts();
   const sessionRef = overlaySession;
   overlaySession = null;
-  if (overlayWindow && !overlayWindow.isDestroyed()) {
-    overlayWindow.close();
-  }
+  const win = overlayWindow;
   overlayWindow = null;
-  restoreCaptureWindows();
-  sessionRef.resolve(result);
+  try {
+    if (win && !win.isDestroyed()) win.close();
+  } catch (error) {
+    console.warn('[SnapX] Could not close the capture overlay:', error.message);
+    try {
+      if (win && !win.isDestroyed()) win.destroy();
+    } catch {
+      /* The window went away on its own. */
+    }
+  }
+  try {
+    restoreCaptureWindows();
+  } finally {
+    sessionRef.resolve(result);
+  }
 }
 
 async function listCaptureSources(types = ['screen', 'window']) {
@@ -893,6 +1051,7 @@ async function listCaptureSources(types = ['screen', 'window']) {
 
 async function captureSource(sourceId, hideApp = false) {
   if (!sourceId) throw new Error('No capture source selected.');
+  if (focusCaptureOverlay(true)) return null;
   if (hideApp) {
     hideCaptureWindows();
     await wait(220);
@@ -933,6 +1092,7 @@ async function captureSource(sourceId, hideApp = false) {
 }
 
 async function captureDisplay(displayId, hideApp = true) {
+  if (focusCaptureOverlay(true)) return null;
   if (hideApp) {
     hideCaptureWindows();
     await wait(220);
@@ -945,6 +1105,7 @@ async function captureDisplay(displayId, hideApp = true) {
 }
 
 async function captureAllDisplays() {
+  if (focusCaptureOverlay(true)) return null;
   hideCaptureWindows();
   await wait(220);
   try {
@@ -1442,26 +1603,119 @@ const AI_PROMPTS = {
   describe: 'Describe this screenshot in detail, focusing on UI elements, colors, and any actionable content.'
 };
 
-async function runAiAnalysis({ action, imageDataUrl, prompt, model }) {
-  const apiKey = getSecret('openaiKey');
-  if (!apiKey) {
-    return { ok: false, error: 'no-key', message: 'Connect an OpenAI API key to run live AI analysis.' };
+function normalizeAiBaseUrl(value) {
+  const raw = String(value ?? '').trim();
+  if (!raw) throw new Error('Enter the local AI server address first.');
+  let url;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new Error('Enter a valid address, for example http://127.0.0.1:11434/v1.');
   }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    throw new Error('The local AI address must start with http:// or https://.');
+  }
+  if (url.username || url.password) {
+    throw new Error('Remove the username and password from the server address.');
+  }
+  url.search = '';
+  url.hash = '';
+  let pathname = url.pathname.replace(/\/+$/, '');
+  if (!pathname) pathname = '/v1';
+  url.pathname = pathname;
+  return url.toString().replace(/\/+$/, '');
+}
+
+function extractAiText(content) {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    return content.map((part) => {
+      if (typeof part === 'string') return part;
+      if (part && typeof part.text === 'string') return part.text;
+      return '';
+    }).join('');
+  }
+  return '';
+}
+
+function aiErrorMessage(data, fallback) {
+  const error = data?.error;
+  if (typeof error === 'string' && error.trim()) return error.trim();
+  if (error && typeof error.message === 'string' && error.message.trim()) return error.message.trim();
+  if (typeof data?.message === 'string' && data.message.trim()) return data.message.trim();
+  return fallback;
+}
+
+function aiNetworkMessage(error, { provider, baseUrl, timeout }) {
+  if (error?.name === 'AbortError') return timeout || 'The AI request timed out.';
+  if (provider === 'local') {
+    const code = error?.cause?.code || error?.code || '';
+    const refused = code === 'ECONNREFUSED' ? ' The server refused the connection.' : '';
+    return `Could not reach the local AI server at ${baseUrl}. Make sure Ollama or LM Studio is running and the address is correct.${refused}`;
+  }
+  return 'Could not reach OpenAI. Check your internet connection and try again.';
+}
+
+function aiProviderConfig() {
+  if (settings.ai?.provider === 'local') {
+    return {
+      provider: 'local',
+      baseUrl: normalizeAiBaseUrl(settings.ai?.localBaseUrl),
+      model: String(settings.ai?.localModel || '').trim() || 'llava',
+      apiKey: ''
+    };
+  }
+  return {
+    provider: 'openai',
+    baseUrl: 'https://api.openai.com/v1',
+    model: String(settings.ai?.model || 'gpt-4o-mini').trim() || 'gpt-4o-mini',
+    apiKey: getSecret('openaiKey')
+  };
+}
+
+async function runAiAnalysis({ action, imageDataUrl, prompt, model }) {
   if (!action || !AI_PROMPTS[action]) {
     return { ok: false, error: 'bad-action', message: 'Unknown AI action.' };
   }
+  let config;
+  try {
+    config = aiProviderConfig();
+  } catch (error) {
+    return { ok: false, error: 'bad-config', message: error.message };
+  }
+  if (config.provider === 'openai' && !config.apiKey) {
+    return {
+      ok: false,
+      error: 'no-key',
+      message: 'Connect an OpenAI API key, or switch SnapX AI to a local server in Settings.'
+    };
+  }
   const normalized = normalizeAiImage(imageDataUrl);
-  const chosenModel = String(model || settings.ai?.model || 'gpt-4o-mini');
+  if (!normalized) {
+    return { ok: false, error: 'bad-image', message: 'This capture could not be prepared for AI analysis.' };
+  }
+  const chosenModel = String(model || config.model).trim().slice(0, 200);
+  if (!chosenModel) {
+    return {
+      ok: false,
+      error: 'no-model',
+      message: config.provider === 'local'
+        ? 'Choose a local vision model in Settings.'
+        : 'Choose an OpenAI model in Settings.'
+    };
+  }
   const instruction = prompt ? `${AI_PROMPTS[action]}\n\nUser instruction: ${prompt}` : AI_PROMPTS[action];
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 90000);
+  const timer = setTimeout(() => controller.abort(), config.provider === 'local' ? 180000 : 90000);
+  const headers = { 'Content-Type': 'application/json' };
+  if (config.apiKey) headers.Authorization = `Bearer ${config.apiKey}`;
+  const imageContent = config.provider === 'local'
+    ? { url: normalized }
+    : { url: normalized, detail: 'high' };
   try {
-    const response = await fetch('https://api.openai.com/v1/chat/completions', {
+    const response = await fetch(`${config.baseUrl}/chat/completions`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`
-      },
+      headers,
       body: JSON.stringify({
         model: chosenModel,
         messages: [
@@ -1469,7 +1723,7 @@ async function runAiAnalysis({ action, imageDataUrl, prompt, model }) {
             role: 'user',
             content: [
               { type: 'text', text: instruction },
-              { type: 'image_url', image_url: { url: normalized, detail: 'high' } }
+              { type: 'image_url', image_url: imageContent }
             ]
           }
         ],
@@ -1483,10 +1737,10 @@ async function runAiAnalysis({ action, imageDataUrl, prompt, model }) {
       return {
         ok: false,
         error: 'api-error',
-        message: data?.error?.message || `OpenAI request failed (${response.status}).`
+        message: aiErrorMessage(data, `${config.provider === 'local' ? 'Local AI' : 'OpenAI'} request failed (${response.status}).`)
       };
     }
-    const text = data?.choices?.[0]?.message?.content || '';
+    const text = extractAiText(data?.choices?.[0]?.message?.content);
     let parsed = null;
     if (['summary', 'code', 'blur', 'remove'].includes(action)) {
       try {
@@ -1496,23 +1750,93 @@ async function runAiAnalysis({ action, imageDataUrl, prompt, model }) {
         parsed = null;
       }
     }
-    return { ok: true, text, parsed, model: chosenModel };
+    return { ok: true, text, parsed, model: chosenModel, provider: config.provider };
   } catch (error) {
     return {
       ok: false,
       error: 'network',
-      message: error.name === 'AbortError' ? 'The AI request timed out.' : error.message
+      message: aiNetworkMessage(error, {
+        provider: config.provider,
+        baseUrl: config.baseUrl,
+        timeout: config.provider === 'local'
+          ? 'The local AI request timed out. Large vision models can take a while on the first run.'
+          : 'The AI request timed out.'
+      })
     };
   } finally {
     clearTimeout(timer);
   }
 }
 
-async function saveRecording({ dataUrl, extension = 'webm', title = 'SnapX recording', chapters = [], duration = 0 }) {
-  const match = /^data:(video\/webm|image\/gif|image\/png)(?:;[^;]*)*;base64,([\s\S]+)$/.exec(String(dataUrl || ''));
-  if (!match) throw new Error('Unsupported recording data.');
-  const ext = String(extension || (match[1] === 'image/gif' ? 'gif' : 'webm')).replace(/[^a-z0-9]/gi, '').toLowerCase();
-  const buffer = Buffer.from(match[2], 'base64');
+async function testAiConnection({ provider, baseUrl } = {}) {
+  const chosenProvider = provider === 'local' ? 'local' : 'openai';
+  const headers = { 'Content-Type': 'application/json' };
+  let endpoint;
+  let displayBase = 'https://api.openai.com/v1';
+  if (chosenProvider === 'local') {
+    let normalized;
+    try {
+      normalized = normalizeAiBaseUrl(baseUrl || settings.ai?.localBaseUrl);
+    } catch (error) {
+      return { ok: false, error: 'bad-config', message: error.message };
+    }
+    endpoint = `${normalized}/models`;
+    displayBase = normalized;
+  } else {
+    const apiKey = getSecret('openaiKey');
+    if (!apiKey) return { ok: false, error: 'no-key', message: 'Add an OpenAI API key first.' };
+    endpoint = 'https://api.openai.com/v1/models';
+    headers.Authorization = `Bearer ${apiKey}`;
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15000);
+  try {
+    const response = await fetch(endpoint, { headers, signal: controller.signal });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      return {
+        ok: false,
+        error: 'api-error',
+        message: aiErrorMessage(data, `${chosenProvider === 'local' ? 'Local server' : 'OpenAI'} returned ${response.status}.`)
+      };
+    }
+    const models = Array.isArray(data?.data)
+      ? data.data.map((item) => String(item?.id || '').trim()).filter(Boolean).slice(0, 24)
+      : [];
+    return {
+      ok: true,
+      models,
+      message: models.length
+        ? `Connected. ${models.length} model${models.length === 1 ? '' : 's'} available.`
+        : 'Connected to the AI server.'
+    };
+  } catch (error) {
+    return {
+      ok: false,
+      error: 'network',
+      message: aiNetworkMessage(error, {
+        provider: chosenProvider,
+        baseUrl: displayBase,
+        timeout: 'The connection timed out.'
+      })
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function bufferFromClipBytes(value) {
+  if (Buffer.isBuffer(value)) return value;
+  if (value instanceof Uint8Array) return Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+  if (value instanceof ArrayBuffer) return Buffer.from(value);
+  if (Array.isArray(value)) return Buffer.from(value);
+  if (value?.type === 'Buffer' && Array.isArray(value.data)) return Buffer.from(value.data);
+  throw new Error('Unsupported clip data.');
+}
+
+async function writeRecordingFile(buffer, { extension = 'webm', title = 'SnapX recording', chapters = [], duration = 0, kind = 'recording', prefix = 'snapx', notify = true } = {}) {
+  const ext = String(extension || 'webm').replace(/[^a-z0-9]/gi, '').toLowerCase() || 'webm';
+  const safePrefix = String(prefix || 'snapx').replace(/[^a-z0-9-]/gi, '').toLowerCase() || 'snapx';
   const safeChapters = Array.isArray(chapters)
     ? chapters
       .map((chapter) => ({
@@ -1522,18 +1846,13 @@ async function saveRecording({ dataUrl, extension = 'webm', title = 'SnapX recor
       .filter((chapter) => chapter.label)
       .slice(0, 200)
     : [];
-  if (ext === 'gif') {
-    const item = await addGalleryItem({
-      dataUrl: `data:image/gif;base64,${match[2]}`,
-      title,
-      width: 0,
-      height: 0,
-      source: 'gif',
-      tags: ['recording', 'gif']
-    });
-    return { filePath: path.join(galleryDir, item.fileName), item, kind: 'gif' };
+  const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
+  let fileName = `${safePrefix}-${stamp}.${ext}`;
+  let suffix = 1;
+  while (fs.existsSync(path.join(recordingsDir, fileName))) {
+    fileName = `${safePrefix}-${stamp}-${suffix}.${ext}`;
+    suffix += 1;
   }
-  const fileName = `snapx-${new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14)}.${ext || 'webm'}`;
   const filePath = path.join(recordingsDir, fileName);
   await fsp.writeFile(filePath, buffer);
   let chaptersPath = null;
@@ -1546,15 +1865,178 @@ async function saveRecording({ dataUrl, extension = 'webm', title = 'SnapX recor
       chapters: safeChapters
     }, null, 2), 'utf8');
   }
-  if (Notification.isSupported() && settings.behavior?.notify) {
+  if (notify && Notification.isSupported() && settings.behavior?.notify) {
     const notification = new Notification({
-      title: 'Recording saved',
-      body: `SnapX Pro saved ${fileName} to Videos${safeChapters.length ? ` with ${safeChapters.length} chapters` : ''}.`
+      title: kind === 'clip' ? 'Clip saved' : 'Recording saved',
+      body: kind === 'clip'
+        ? `SnapX Pro saved a ${Math.max(1, Math.round(Number(duration) / 1000))}s clip to Videos.`
+        : `SnapX Pro saved ${fileName} to Videos${safeChapters.length ? ` with ${safeChapters.length} chapters` : ''}.`
     });
     notification.on('click', () => shell.showItemInFolder(filePath));
     notification.show();
   }
-  return { filePath, chaptersPath, chapters: safeChapters, kind: 'video' };
+  return { filePath, fileName, chaptersPath, chapters: safeChapters, kind: 'video' };
+}
+
+async function saveRecording({ dataUrl, extension = 'webm', title = 'SnapX recording', chapters = [], duration = 0, kind = 'recording' }) {
+  const match = /^data:(video\/webm|image\/gif|image\/png)(?:;[^;]*)*;base64,([\s\S]+)$/.exec(String(dataUrl || ''));
+  if (!match) throw new Error('Unsupported recording data.');
+  const ext = String(extension || (match[1] === 'image/gif' ? 'gif' : 'webm')).replace(/[^a-z0-9]/gi, '').toLowerCase();
+  const buffer = Buffer.from(match[2], 'base64');
+  if (ext === 'gif') {
+    const item = await addGalleryItem({
+      dataUrl: `data:image/gif;base64,${match[2]}`,
+      title,
+      width: 0,
+      height: 0,
+      source: 'gif',
+      tags: ['recording', 'gif']
+    });
+    return { filePath: path.join(galleryDir, item.fileName), item, kind: 'gif' };
+  }
+  return writeRecordingFile(buffer, { extension: ext, title, chapters, duration, kind });
+}
+
+async function saveClipRecording({ bytes, extension = 'webm', title = 'SnapX clip', duration = 0 }) {
+  const buffer = bufferFromClipBytes(bytes);
+  if (!buffer.length) throw new Error('Clip data is empty.');
+  return writeRecordingFile(buffer, { extension, title, chapters: [], duration, kind: 'clip' });
+}
+
+function decorateAutoClip(item) {
+  const thumbPath = item.thumbName ? path.join(autoclipThumbsDir, item.thumbName) : '';
+  return {
+    ...item,
+    filePath: path.join(recordingsDir, item.fileName),
+    url: `snapx://autoclip/${encodeURIComponent(item.fileName)}`,
+    thumbnailUrl: thumbPath && fs.existsSync(thumbPath) ? `snapx://autoclip-thumb/${encodeURIComponent(item.thumbName)}` : ''
+  };
+}
+
+function listAutoClips() {
+  autoclips.items = autoclips.items.filter((item) => item?.fileName && fs.existsSync(path.join(recordingsDir, item.fileName)));
+  return autoclips.items
+    .slice()
+    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+    .map(decorateAutoClip);
+}
+
+async function saveAutoClip(payload = {}) {
+  const buffer = bufferFromClipBytes(payload.bytes);
+  if (!buffer.length) throw new Error('AutoClip data is empty.');
+  const metadata = payload.metadata && typeof payload.metadata === 'object' ? payload.metadata : {};
+  const duration = Math.max(0, Math.round(Number(metadata.durationMs) || 0));
+  const title = String(metadata.title || metadata.eventLabel || 'AutoClip highlight').trim().slice(0, 120);
+  const saved = await writeRecordingFile(buffer, {
+    extension: 'webm',
+    title,
+    duration,
+    kind: 'clip',
+    prefix: 'autoclip',
+    notify: true
+  });
+  const id = crypto.randomUUID();
+  let thumbName = null;
+  if (payload.thumbnailDataUrl) {
+    try {
+      const image = nativeImage.createFromDataURL(String(payload.thumbnailDataUrl));
+      if (!image.isEmpty()) {
+        const size = image.getSize();
+        const ratio = Math.min(1, 560 / Math.max(1, size.width));
+        const thumb = image.resize({
+          width: Math.max(1, Math.round(size.width * ratio)),
+          height: Math.max(1, Math.round(size.height * ratio)),
+          quality: 'good'
+        });
+        thumbName = `${id}-thumb.jpg`;
+        await fsp.writeFile(path.join(autoclipThumbsDir, thumbName), thumb.toJPEG(80));
+      }
+    } catch {
+      thumbName = null;
+    }
+  }
+  const item = {
+    id,
+    fileName: saved.fileName,
+    thumbName,
+    title,
+    createdAt: new Date().toISOString(),
+    durationMs: duration,
+    eventType: String(metadata.eventType || 'manual').slice(0, 32),
+    eventLabel: String(metadata.eventLabel || 'Highlight').trim().slice(0, 60),
+    trigger: ['audio', 'loud', 'manual', 'custom'].includes(metadata.trigger) ? metadata.trigger : 'manual',
+    confidence: Math.max(1, Math.min(5, Math.round(Number(metadata.confidence) || 3))),
+    eventOffsetMs: Math.max(0, Math.round(Number(metadata.eventOffsetMs) || 0)),
+    beforeMs: Math.max(0, Math.round(Number(metadata.beforeMs) || 0)),
+    afterMs: Math.max(0, Math.round(Number(metadata.afterMs) || 0)),
+    game: String(metadata.game || '').trim().slice(0, 60),
+    tags: Array.isArray(metadata.tags)
+      ? metadata.tags.slice(0, 12).map((tag) => String(tag).trim().slice(0, 32)).filter(Boolean)
+      : [],
+    favorite: false,
+    width: Math.max(0, Math.round(Number(metadata.width) || 0)),
+    height: Math.max(0, Math.round(Number(metadata.height) || 0)),
+    bytes: buffer.length,
+    sessionId: String(metadata.sessionId || '').slice(0, 64)
+  };
+  autoclips.items.unshift(item);
+  await writeJson(autoclipFile, autoclips);
+  return decorateAutoClip(item);
+}
+
+async function updateAutoClip(id, patch = {}) {
+  const item = autoclips.items.find((entry) => entry.id === id);
+  if (!item) throw new Error('That AutoClip no longer exists.');
+  if (patch.title != null) item.title = String(patch.title).trim().slice(0, 120) || item.title;
+  if (patch.eventLabel != null) item.eventLabel = String(patch.eventLabel).trim().slice(0, 60) || item.eventLabel;
+  if (patch.game != null) item.game = String(patch.game).trim().slice(0, 60);
+  if (Array.isArray(patch.tags)) {
+    item.tags = patch.tags.slice(0, 12).map((tag) => String(tag).trim().slice(0, 32)).filter(Boolean);
+  }
+  if (patch.favorite != null) item.favorite = Boolean(patch.favorite);
+  item.updatedAt = new Date().toISOString();
+  await writeJson(autoclipFile, autoclips);
+  return decorateAutoClip(item);
+}
+
+async function removeAutoClip(id) {
+  const item = autoclips.items.find((entry) => entry.id === id);
+  if (!item) return false;
+  autoclips.items = autoclips.items.filter((entry) => entry.id !== id);
+  await fsp.rm(path.join(recordingsDir, item.fileName), { force: true }).catch(() => {});
+  if (item.thumbName) await fsp.rm(path.join(autoclipThumbsDir, item.thumbName), { force: true }).catch(() => {});
+  await writeJson(autoclipFile, autoclips);
+  return true;
+}
+
+function notifyAutoMark() {
+  if (!autoClipActive) {
+    if (Notification.isSupported()) {
+      new Notification({
+        title: 'AutoClip is off',
+        body: 'Open AutoClip, start the watcher, then mark a highlight from anywhere.'
+      }).show();
+    }
+    return;
+  }
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('autoclip:mark-request');
+  }
+}
+
+function notifyClipShortcut(seconds) {
+  if (!clipBufferActive) {
+    if (Notification.isSupported()) {
+      new Notification({
+        title: 'Instant replay is off',
+        body: 'Open SnapX Pro, choose Record → Replay, and start the buffer first.'
+      }).show();
+    }
+    return;
+  }
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('recording:clip-request', { seconds });
+  }
 }
 
 function registerShortcuts() {
@@ -1564,7 +2046,10 @@ function registerShortcuts() {
     region: () => triggerShortcutCapture('region'),
     full: () => triggerShortcutCapture('full'),
     window: () => triggerShortcutCapture('window'),
-    toolbar: () => toggleFloatingToolbar()
+    toolbar: () => toggleFloatingToolbar(),
+    clip10: () => notifyClipShortcut(10),
+    clip30: () => notifyClipShortcut(30),
+    autoMark: () => notifyAutoMark()
   };
   for (const [name, accelerator] of Object.entries(shortcuts)) {
     if (!accelerator || !actions[name]) continue;
@@ -1574,9 +2059,11 @@ function registerShortcuts() {
       /* invalid or reserved accelerator */
     }
   }
+  if (overlaySession) registerOverlayShortcuts();
 }
 
 function triggerShortcutCapture(mode) {
+  if (focusCaptureOverlay(true)) return;
   showMainWindow();
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('shortcut:capture', mode);
@@ -1836,10 +2323,712 @@ function setupApplicationMenu() {
   ]));
 }
 
+// ── Password vault ───────────────────────────────────────────────────
+function vaultFileExists() {
+  return Boolean(vaultFile && fs.existsSync(vaultFile));
+}
+
+function validateMasterPassword(password) {
+  const value = String(password ?? '');
+  if (value.length < 10) throw new Error('Use a master password with at least 10 characters.');
+  if (value.length > 1024) throw new Error('Keep the master password under 1,024 characters.');
+  return value;
+}
+
+function decodeVaultBuffer(value, label, expectedLength = 0) {
+  if (typeof value !== 'string' || !value) {
+    throw new Error('The vault file is damaged or unsupported.');
+  }
+  let buffer;
+  try {
+    buffer = Buffer.from(value, 'base64');
+  } catch {
+    throw new Error('The vault file is damaged or unsupported.');
+  }
+  if (!buffer.length || (expectedLength && buffer.length !== expectedLength)) {
+    throw new Error(`The vault ${label} is invalid.`);
+  }
+  return buffer;
+}
+
+function readVaultEnvelope() {
+  let raw;
+  try {
+    raw = JSON.parse(fs.readFileSync(vaultFile, 'utf8'));
+  } catch {
+    throw new Error('The vault file is missing or damaged.');
+  }
+  if (!raw || raw.version !== VAULT_VERSION || raw.kdf !== 'scrypt' || raw.cipher !== 'aes-256-gcm') {
+    throw new Error('This vault uses an unsupported format.');
+  }
+  const N = Number(raw.N);
+  const r = Number(raw.r);
+  const p = Number(raw.p);
+  if (!Number.isInteger(N) || N < 16384 || N > 262144 || (N & (N - 1)) !== 0
+    || !Number.isInteger(r) || r < 1 || r > 16
+    || !Number.isInteger(p) || p < 1 || p > 4) {
+    throw new Error('The vault key settings are invalid.');
+  }
+  return {
+    version: VAULT_VERSION,
+    kdf: 'scrypt',
+    cipher: 'aes-256-gcm',
+    N,
+    r,
+    p,
+    saltBuffer: decodeVaultBuffer(raw.salt, 'salt', 16),
+    ivBuffer: decodeVaultBuffer(raw.iv, 'initialization vector', 12),
+    tagBuffer: decodeVaultBuffer(raw.tag, 'authentication tag', 16),
+    dataBuffer: decodeVaultBuffer(raw.data, 'ciphertext')
+  };
+}
+
+function deriveVaultKey(password, salt, params = VAULT_SCRYPT) {
+  return new Promise((resolve, reject) => {
+    crypto.scrypt(String(password), salt, 32, {
+      N: params.N,
+      r: params.r,
+      p: params.p,
+      maxmem: VAULT_SCRYPT.maxmem
+    }, (error, key) => {
+      if (error) reject(error);
+      else resolve(key);
+    });
+  });
+}
+
+function encryptVaultData(data, key, salt) {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  cipher.setAAD(VAULT_AAD);
+  const plaintext = Buffer.from(JSON.stringify(data), 'utf8');
+  let ciphertext;
+  try {
+    ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final()]);
+  } finally {
+    plaintext.fill(0);
+  }
+  return {
+    version: VAULT_VERSION,
+    kdf: 'scrypt',
+    cipher: 'aes-256-gcm',
+    N: VAULT_SCRYPT.N,
+    r: VAULT_SCRYPT.r,
+    p: VAULT_SCRYPT.p,
+    salt: salt.toString('base64'),
+    iv: iv.toString('base64'),
+    tag: cipher.getAuthTag().toString('base64'),
+    data: ciphertext.toString('base64'),
+    updatedAt: new Date().toISOString()
+  };
+}
+
+async function writeVaultEnvelope(envelope) {
+  await writeJson(vaultFile, envelope);
+  if (!isWin) {
+    await fsp.chmod(vaultFile, 0o600).catch(() => {});
+  }
+}
+
+async function decryptVaultEnvelope(envelope, password) {
+  const key = await deriveVaultKey(password, envelope.saltBuffer, envelope);
+  let plaintext;
+  try {
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, envelope.ivBuffer);
+    decipher.setAAD(VAULT_AAD);
+    decipher.setAuthTag(envelope.tagBuffer);
+    plaintext = Buffer.concat([decipher.update(envelope.dataBuffer), decipher.final()]);
+  } catch {
+    key.fill(0);
+    throw new Error('Incorrect master password.');
+  }
+  try {
+    const data = JSON.parse(plaintext.toString('utf8'));
+    if (!data || typeof data !== 'object' || !Array.isArray(data.entries)) {
+      throw new Error('Invalid vault payload.');
+    }
+    return { key, data };
+  } catch {
+    key.fill(0);
+    throw new Error('The vault file is damaged or unsupported.');
+  } finally {
+    plaintext.fill(0);
+  }
+}
+
+function scheduleVaultAutoLock() {
+  if (vaultState.timer) clearTimeout(vaultState.timer);
+  vaultState.timer = setTimeout(() => clearVaultSession('idle'), VAULT_AUTO_LOCK_MS);
+  vaultState.timer.unref?.();
+}
+
+function clearVaultSession(reason = 'manual', notify = true) {
+  const wasUnlocked = Boolean(vaultState.key || vaultState.data);
+  if (vaultState.timer) {
+    clearTimeout(vaultState.timer);
+    vaultState.timer = null;
+  }
+  if (vaultState.key) vaultState.key.fill(0);
+  vaultState.key = null;
+  vaultState.data = null;
+  vaultState.salt = null;
+  if (notify && wasUnlocked && mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('vault:locked', { reason });
+  }
+  return wasUnlocked;
+}
+
+function setVaultSession(key, data, salt) {
+  if (vaultState.key && vaultState.key !== key) vaultState.key.fill(0);
+  vaultState.key = key;
+  vaultState.data = data;
+  vaultState.salt = salt;
+  scheduleVaultAutoLock();
+}
+
+function touchVaultSession() {
+  if (vaultState.key && vaultState.data) scheduleVaultAutoLock();
+}
+
+function vaultStatusPayload() {
+  const exists = vaultFileExists();
+  let updatedAt = null;
+  let bytes = 0;
+  if (exists) {
+    try {
+      const stat = fs.statSync(vaultFile);
+      updatedAt = stat.mtime.toISOString();
+      bytes = stat.size;
+    } catch {
+      /* ignore */
+    }
+  }
+  return {
+    exists,
+    unlocked: Boolean(vaultState.key && vaultState.data),
+    autoLockSeconds: Math.round(VAULT_AUTO_LOCK_MS / 1000),
+    entryCount: vaultState.data ? vaultState.data.entries.length : null,
+    updatedAt,
+    bytes
+  };
+}
+
+function vaultSessionPayload() {
+  return {
+    ...vaultStatusPayload(),
+    vaultUpdatedAt: vaultState.data?.updatedAt || null,
+    entries: vaultState.data
+      ? vaultState.data.entries.map((entry) => ({ ...entry }))
+      : []
+  };
+}
+
+function requireVaultSession() {
+  if (!vaultState.key || !vaultState.data) throw new Error('Unlock the vault first.');
+  touchVaultSession();
+  return vaultState.data;
+}
+
+function normalizeVaultEntry(payload = {}, existing = null) {
+  const now = new Date().toISOString();
+  const title = String(payload.title ?? existing?.title ?? '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 120);
+  if (!title) throw new Error('Give this credential a title.');
+  const username = String(payload.username ?? existing?.username ?? '').trim().slice(0, 320);
+  const password = String(payload.password ?? existing?.password ?? '').slice(0, 2048);
+  let url = String(payload.url ?? existing?.url ?? '').trim().slice(0, 2048);
+  if (url && !/^[a-z][a-z0-9+.-]*:/i.test(url)) url = `https://${url}`;
+  const notes = String(payload.notes ?? existing?.notes ?? '').slice(0, 10000);
+  const requestedCategory = String(payload.category ?? existing?.category ?? 'login');
+  const category = VAULT_CATEGORIES.has(requestedCategory) ? requestedCategory : 'login';
+  const favorite = Boolean(payload.favorite ?? existing?.favorite);
+  const passwordChanged = !existing || existing.password !== password;
+  return {
+    id: existing?.id || `cred-${crypto.randomUUID()}`,
+    title,
+    username,
+    password,
+    url,
+    notes,
+    category,
+    favorite,
+    createdAt: existing?.createdAt || now,
+    updatedAt: now,
+    passwordUpdatedAt: passwordChanged ? now : (existing.passwordUpdatedAt || existing.updatedAt || now)
+  };
+}
+
+async function createVault(password) {
+  if (vaultFileExists()) throw new Error('A vault already exists on this device.');
+  const masterPassword = validateMasterPassword(password);
+  const salt = crypto.randomBytes(16);
+  const key = await deriveVaultKey(masterPassword, salt, VAULT_SCRYPT);
+  const now = new Date().toISOString();
+  const data = { version: 1, entries: [], createdAt: now, updatedAt: now };
+  try {
+    await writeVaultEnvelope(encryptVaultData(data, key, salt));
+    setVaultSession(key, data, salt);
+  } catch (error) {
+    key.fill(0);
+    throw error;
+  }
+  vaultState.failures = 0;
+  vaultState.blockedUntil = 0;
+  return vaultSessionPayload();
+}
+
+async function unlockVault(password) {
+  if (!vaultFileExists()) throw new Error('No vault exists yet.');
+  const value = String(password ?? '');
+  if (!value) throw new Error('Enter your master password.');
+  const now = Date.now();
+  if (vaultState.blockedUntil > now) {
+    const seconds = Math.ceil((vaultState.blockedUntil - now) / 1000);
+    throw new Error(`Too many attempts. Try again in ${seconds} second${seconds === 1 ? '' : 's'}.`);
+  }
+  const envelope = readVaultEnvelope();
+  try {
+    const { key, data } = await decryptVaultEnvelope(envelope, value);
+    vaultState.failures = 0;
+    vaultState.blockedUntil = 0;
+    setVaultSession(key, data, envelope.saltBuffer);
+    return vaultSessionPayload();
+  } catch (error) {
+    vaultState.failures += 1;
+    if (vaultState.failures >= 5) {
+      vaultState.failures = 0;
+      vaultState.blockedUntil = Date.now() + 30 * 1000;
+      throw new Error('Too many attempts. Try again in 30 seconds.');
+    }
+    throw error;
+  }
+}
+
+async function saveVaultEntry(payload = {}) {
+  const data = requireVaultSession();
+  const entries = data.entries.slice();
+  const requestedId = payload.id ? String(payload.id) : '';
+  const index = requestedId ? entries.findIndex((entry) => entry.id === requestedId) : -1;
+  if (requestedId && index < 0) throw new Error('That credential no longer exists.');
+  if (index < 0 && entries.length >= VAULT_MAX_ENTRIES) {
+    throw new Error(`This vault is limited to ${VAULT_MAX_ENTRIES} credentials.`);
+  }
+  const entry = normalizeVaultEntry(payload, index >= 0 ? entries[index] : null);
+  if (index >= 0) entries[index] = entry;
+  else entries.unshift(entry);
+  const nextData = { ...data, entries, updatedAt: new Date().toISOString() };
+  await writeVaultEnvelope(encryptVaultData(nextData, vaultState.key, vaultState.salt));
+  vaultState.data = nextData;
+  scheduleVaultAutoLock();
+  return entry;
+}
+
+async function deleteVaultEntry(id) {
+  const data = requireVaultSession();
+  const entries = data.entries.filter((entry) => entry.id !== id);
+  if (entries.length === data.entries.length) throw new Error('That credential no longer exists.');
+  const nextData = { ...data, entries, updatedAt: new Date().toISOString() };
+  await writeVaultEnvelope(encryptVaultData(nextData, vaultState.key, vaultState.salt));
+  vaultState.data = nextData;
+  scheduleVaultAutoLock();
+  return true;
+}
+
+async function changeVaultMasterPassword(currentPassword, nextPassword) {
+  const envelope = readVaultEnvelope();
+  let decrypted;
+  try {
+    decrypted = await decryptVaultEnvelope(envelope, currentPassword);
+  } catch {
+    throw new Error('Current master password is incorrect.');
+  }
+  const masterPassword = validateMasterPassword(nextPassword);
+  const salt = crypto.randomBytes(16);
+  const key = await deriveVaultKey(masterPassword, salt, VAULT_SCRYPT);
+  try {
+    const nextData = { ...decrypted.data, updatedAt: new Date().toISOString() };
+    await writeVaultEnvelope(encryptVaultData(nextData, key, salt));
+    decrypted.key.fill(0);
+    setVaultSession(key, nextData, salt);
+  } catch (error) {
+    key.fill(0);
+    throw error;
+  }
+  return vaultStatusPayload();
+}
+
+async function resetVault(confirmation) {
+  if (String(confirmation || '') !== 'DELETE') {
+    throw new Error('Type DELETE to confirm resetting the vault.');
+  }
+  clearVaultSession('reset', false);
+  if (vaultFileExists()) await fsp.rm(vaultFile, { force: true });
+  vaultState.failures = 0;
+  vaultState.blockedUntil = 0;
+  return vaultStatusPayload();
+}
+
+// ── File manager ────────────────────────────────────────────────────
+function safeSystemPath(name) {
+  try {
+    const value = app.getPath(name);
+    return value && fs.existsSync(value) ? value : '';
+  } catch {
+    return '';
+  }
+}
+
+function fileRootDefinitions() {
+  const roots = [
+    { id: 'library', name: 'SnapX library', path: galleryDir, kind: 'snapx', icon: 'gallery', group: 'snapx' },
+    { id: 'recordings', name: 'Recordings', path: recordingsDir, kind: 'snapx', icon: 'video', group: 'snapx' }
+  ];
+  const systemRoots = [
+    ['desktop', 'Desktop', 'desktop', 'monitor'],
+    ['documents', 'Documents', 'documents', 'file'],
+    ['downloads', 'Downloads', 'downloads', 'download'],
+    ['pictures', 'Pictures', 'pictures', 'image'],
+    ['videos', 'Videos', 'videos', 'video']
+  ];
+  for (const [id, name, pathName, icon] of systemRoots) {
+    const rootPath = safeSystemPath(pathName);
+    if (rootPath) roots.push({ id, name, path: rootPath, kind: 'folder', icon, group: 'system' });
+  }
+  for (const root of pickedFileRoots.values()) roots.push({ ...root });
+  return roots;
+}
+
+function findFileRoot(rootId) {
+  const id = String(rootId || '');
+  return fileRootDefinitions().find((root) => root.id === id) || null;
+}
+
+function publicFileRoot(root) {
+  return {
+    id: root.id,
+    name: root.name,
+    path: root.path,
+    kind: root.kind,
+    icon: root.icon,
+    group: root.group,
+    removable: root.group === 'picked'
+  };
+}
+
+function pathInside(parent, target) {
+  const relative = path.relative(parent, target);
+  return relative === ''
+    || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
+}
+
+function validateFileName(name) {
+  const value = String(name ?? '').trim();
+  if (!value) throw new Error('Enter a name.');
+  if (value.length > 255) throw new Error('Keep the name under 255 characters.');
+  if (value === '.' || value === '..' || /[\\/:*?"<>|\0]/.test(value)) {
+    throw new Error('That name contains characters the file system does not allow.');
+  }
+  if (isWin) {
+    if (/[. ]$/.test(value)) throw new Error('Windows names cannot end with a dot or space.');
+    if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i.test(value)) {
+      throw new Error('That is a reserved Windows file name.');
+    }
+  }
+  return value;
+}
+
+async function resolveFileLocation(rootId, relativePath = '') {
+  const root = findFileRoot(rootId);
+  if (!root) throw new Error('That folder is no longer available.');
+  const raw = String(relativePath ?? '');
+  if (raw.includes('\0')) throw new Error('Invalid path.');
+  const normalized = raw.replace(/\\/g, '/');
+  if (normalized.startsWith('/') || /^[a-zA-Z]:/.test(normalized)) {
+    throw new Error('Use a path inside the selected folder.');
+  }
+  const segments = normalized.split('/').filter(Boolean);
+  if (segments.some((segment) => segment === '.' || segment === '..')) {
+    throw new Error('Path traversal is not allowed.');
+  }
+  let rootReal;
+  try {
+    rootReal = await fsp.realpath(root.path);
+  } catch {
+    throw new Error('That folder is no longer available.');
+  }
+  const target = path.resolve(rootReal, ...segments);
+  if (!pathInside(rootReal, target)) throw new Error('That path is outside the selected folder.');
+  let targetReal = null;
+  try {
+    targetReal = await fsp.realpath(target);
+  } catch {
+    targetReal = null;
+  }
+  if (targetReal) {
+    if (!pathInside(rootReal, targetReal)) throw new Error('That path is outside the selected folder.');
+  } else {
+    const parentReal = await fsp.realpath(path.dirname(target)).catch(() => null);
+    if (!parentReal || !pathInside(rootReal, parentReal)) {
+      throw new Error('That path is outside the selected folder.');
+    }
+  }
+  return {
+    root,
+    absolute: target,
+    real: targetReal,
+    rootReal,
+    rel: segments.join('/')
+  };
+}
+
+function fileKindFor(name, isDirectory) {
+  if (isDirectory) return 'folder';
+  const ext = path.extname(name).toLowerCase();
+  if (FILE_IMAGE_EXTENSIONS.has(ext)) return 'image';
+  if (FILE_VIDEO_EXTENSIONS.has(ext)) return 'video';
+  if (FILE_AUDIO_EXTENSIONS.has(ext)) return 'audio';
+  if (FILE_CODE_EXTENSIONS.has(ext)) return 'code';
+  if (FILE_ARCHIVE_EXTENSIONS.has(ext)) return 'archive';
+  if (FILE_DOCUMENT_EXTENSIONS.has(ext)) return 'document';
+  return 'file';
+}
+
+function fileMimeFor(name) {
+  return FILE_MIME_TYPES[path.extname(name).toLowerCase()] || 'application/octet-stream';
+}
+
+async function listManagedDirectory(rootId, relativePath = '') {
+  const location = await resolveFileLocation(rootId, relativePath);
+  const stats = await fsp.stat(location.absolute).catch(() => null);
+  if (!stats || !stats.isDirectory()) throw new Error('That folder could not be opened.');
+  const dirents = await fsp.readdir(location.absolute, { withFileTypes: true });
+  const entries = [];
+  for (const dirent of dirents) {
+    const entryPath = path.join(location.absolute, dirent.name);
+    let stat = await fsp.stat(entryPath).catch(() => null);
+    if (!stat) stat = await fsp.lstat(entryPath).catch(() => null);
+    const isDirectory = Boolean(stat?.isDirectory());
+    const extension = isDirectory ? '' : path.extname(dirent.name).toLowerCase();
+    const restricted = dirent.isSymbolicLink()
+      ? !(await fsp.realpath(entryPath).then((real) => pathInside(location.rootReal, real)).catch(() => false))
+      : false;
+    entries.push({
+      name: dirent.name,
+      relative: [location.rel, dirent.name].filter(Boolean).join('/'),
+      kind: fileKindFor(dirent.name, isDirectory),
+      extension: extension.replace(/^\./, ''),
+      isDirectory,
+      isSymlink: dirent.isSymbolicLink(),
+      restricted,
+      hidden: dirent.name.startsWith('.'),
+      size: isDirectory ? 0 : Number(stat?.size) || 0,
+      mtime: stat?.mtime ? stat.mtime.toISOString() : null
+    });
+  }
+  entries.sort((left, right) => {
+    if (left.isDirectory !== right.isDirectory) return left.isDirectory ? -1 : 1;
+    return left.name.localeCompare(right.name, undefined, { numeric: true, sensitivity: 'base' });
+  });
+  const totalSize = entries.reduce((sum, entry) => sum + entry.size, 0);
+  return {
+    root: publicFileRoot(location.root),
+    path: location.rel,
+    parent: location.rel.split('/').filter(Boolean).slice(0, -1).join('/'),
+    entries: entries.slice(0, 5000),
+    total: entries.length,
+    totalSize,
+    truncated: entries.length > 5000
+  };
+}
+
+async function pickFileRoot() {
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: 'Choose a folder to manage in SnapX',
+    defaultPath: app.getPath('pictures'),
+    properties: ['openDirectory', 'createDirectory']
+  });
+  if (result.canceled || !result.filePaths[0]) return null;
+  const folderPath = path.resolve(result.filePaths[0]);
+  const id = `pick-${crypto.randomBytes(8).toString('hex')}`;
+  const root = {
+    id,
+    name: path.basename(folderPath) || folderPath,
+    path: folderPath,
+    kind: 'picked',
+    icon: 'folderOpen',
+    group: 'picked'
+  };
+  pickedFileRoots.set(id, root);
+  return publicFileRoot(root);
+}
+
+function forgetFileRoot(rootId) {
+  return pickedFileRoots.delete(String(rootId || ''));
+}
+
+async function openManagedLocation(rootId, relativePath) {
+  const location = await resolveFileLocation(rootId, relativePath);
+  const result = await shell.openPath(location.absolute);
+  if (result) throw new Error(result);
+  return true;
+}
+
+async function revealManagedLocation(rootId, relativePath) {
+  const location = await resolveFileLocation(rootId, relativePath);
+  shell.showItemInFolder(location.absolute);
+  return true;
+}
+
+async function syncGalleryAfterFileChange(filePath, nextPath = null) {
+  if (!path.isAbsolute(filePath)) return;
+  const galleryReal = await fsp.realpath(galleryDir).catch(() => path.resolve(galleryDir));
+  const parent = path.resolve(path.dirname(filePath));
+  if (parent !== galleryReal) return;
+  const oldName = path.basename(filePath);
+  const newName = nextPath ? path.basename(nextPath) : null;
+  let changed = false;
+  const nextItems = [];
+  for (const item of gallery.items) {
+    if (!newName && item.fileName === oldName) {
+      changed = true;
+      continue;
+    }
+    if (newName && item.fileName === oldName) {
+      item.fileName = newName;
+      changed = true;
+    }
+    if (item.thumbName === oldName) {
+      item.thumbName = newName || null;
+      changed = true;
+    }
+    if (Array.isArray(item.versions)) {
+      const nextVersions = [];
+      for (const version of item.versions) {
+        if (!newName && version.fileName === oldName) {
+          changed = true;
+          continue;
+        }
+        if (newName && version.fileName === oldName) {
+          version.fileName = newName;
+          changed = true;
+        }
+        if (version.thumbName === oldName) {
+          version.thumbName = newName || null;
+          changed = true;
+        }
+        nextVersions.push(version);
+      }
+      if (nextVersions.length !== item.versions.length) item.versions = nextVersions;
+    }
+    nextItems.push(item);
+  }
+  gallery.items = nextItems;
+  if (changed) await writeJson(galleryFile, gallery);
+}
+
+async function renameManagedLocation(rootId, relativePath, nextName) {
+  const location = await resolveFileLocation(rootId, relativePath);
+  if (!location.rel) throw new Error('The selected folder cannot be renamed here.');
+  const name = validateFileName(nextName);
+  const destination = path.join(path.dirname(location.absolute), name);
+  if (!pathInside(location.rootReal, destination)) throw new Error('That path is outside the selected folder.');
+  if (destination === location.absolute) return true;
+  if (fs.existsSync(destination)) throw new Error('A file or folder with that name already exists.');
+  await fsp.rename(location.absolute, destination);
+  if (location.root.id === 'library') {
+    await syncGalleryAfterFileChange(location.absolute, destination);
+  }
+  return true;
+}
+
+async function trashManagedLocation(rootId, relativePath) {
+  const location = await resolveFileLocation(rootId, relativePath);
+  if (!location.rel) throw new Error('The selected folder cannot be deleted here.');
+  await shell.trashItem(location.absolute);
+  if (location.root.id === 'library') {
+    await syncGalleryAfterFileChange(location.absolute, null);
+  }
+  return true;
+}
+
+async function createManagedFolder(rootId, relativePath, folderName) {
+  const location = await resolveFileLocation(rootId, relativePath);
+  const stats = await fsp.stat(location.absolute).catch(() => null);
+  if (!stats?.isDirectory()) throw new Error('Open a folder first.');
+  const name = validateFileName(folderName);
+  const target = path.join(location.absolute, name);
+  if (!pathInside(location.rootReal, target)) throw new Error('That path is outside the selected folder.');
+  await fsp.mkdir(target);
+  return true;
+}
+
+async function serveFileWithRange(request, target, mime) {
+  const stats = await fsp.stat(target).catch(() => null);
+  if (!stats?.isFile()) return new Response('Not found', { status: 404 });
+  const headers = new Headers({
+    'Content-Type': mime,
+    'Accept-Ranges': 'bytes',
+    'Cache-Control': 'private, max-age=3600',
+    'Access-Control-Allow-Origin': '*'
+  });
+  const range = request.headers.get('range');
+  if (!range) {
+    headers.set('Content-Length', String(stats.size));
+    return new Response(Readable.toWeb(fs.createReadStream(target)), { headers });
+  }
+  const match = /^bytes=(\d*)-(\d*)$/.exec(range.trim());
+  if (!match || (!match[1] && !match[2])) {
+    return new Response('Range Not Satisfiable', {
+      status: 416,
+      headers: { 'Content-Range': `bytes */${stats.size}`, 'Accept-Ranges': 'bytes' }
+    });
+  }
+  let start = match[1] ? Number(match[1]) : null;
+  let end = match[2] ? Number(match[2]) : null;
+  if (start == null) {
+    const suffix = Math.max(0, end ?? 0);
+    start = Math.max(0, stats.size - suffix);
+    end = stats.size - 1;
+  } else {
+    end = end == null ? stats.size - 1 : Math.min(end, stats.size - 1);
+  }
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start > end || start >= stats.size) {
+    return new Response('Range Not Satisfiable', {
+      status: 416,
+      headers: { 'Content-Range': `bytes */${stats.size}`, 'Accept-Ranges': 'bytes' }
+    });
+  }
+  headers.set('Content-Range', `bytes ${start}-${end}/${stats.size}`);
+  headers.set('Content-Length', String(end - start + 1));
+  return new Response(Readable.toWeb(fs.createReadStream(target, { start, end })), {
+    status: 206,
+    headers
+  });
+}
+
 function setupProtocol() {
   protocol.handle('snapx', async (request) => {
     try {
       const url = new URL(request.url);
+      if (url.host === 'fs') {
+        const parts = url.pathname.replace(/^\//, '').split('/').filter(Boolean).map((part) => decodeURIComponent(part));
+        const rootId = parts.shift() || '';
+        const location = await resolveFileLocation(rootId, parts.join('/'));
+        const stats = await fsp.stat(location.absolute).catch(() => null);
+        if (!stats?.isFile()) return new Response('Not found', { status: 404 });
+        const fileResponse = await net.fetch(pathToFileURL(location.absolute).toString());
+        const headers = new Headers(fileResponse.headers);
+        headers.set('Content-Type', fileMimeFor(location.absolute));
+        headers.set('Cache-Control', 'private, max-age=300');
+        headers.set('Access-Control-Allow-Origin', '*');
+        return new Response(fileResponse.body, {
+          status: fileResponse.status,
+          statusText: fileResponse.statusText,
+          headers
+        });
+      }
       if (url.host === 'capture') {
         const name = decodeURIComponent(url.pathname.replace(/^\//, ''));
         const target = path.resolve(galleryDir, name);
@@ -1852,7 +3041,8 @@ function setupProtocol() {
           : ext === '.webp' ? 'image/webp'
             : ext === '.gif' ? 'image/gif'
               : ext === '.mp4' ? 'video/mp4'
-                : 'image/jpeg';
+                : ext === '.webm' ? 'video/webm'
+                  : 'image/jpeg';
         return new Response(new Uint8Array(data), {
           headers: {
             'Content-Type': mime,
@@ -1860,6 +3050,20 @@ function setupProtocol() {
             'Access-Control-Allow-Origin': '*'
           }
         });
+      }
+      if (url.host === 'autoclip' || url.host === 'autoclip-thumb') {
+        const name = decodeURIComponent(url.pathname.replace(/^\//, ''));
+        const base = url.host === 'autoclip' ? recordingsDir : autoclipThumbsDir;
+        const target = path.resolve(base, name);
+        if (path.dirname(target) !== path.resolve(base)) {
+          return new Response('Forbidden', { status: 403 });
+        }
+        const data = await fsp.readFile(target);
+        const ext = path.extname(target).toLowerCase();
+        const mime = ext === '.webm' ? 'video/webm'
+          : ext === '.png' ? 'image/png'
+            : 'image/jpeg';
+        return serveFileWithRange(request, target, mime);
       }
       if (url.host === 'sample') {
         const name = decodeURIComponent(url.pathname.replace(/^\//, ''));
@@ -1894,9 +3098,47 @@ function setupIpc() {
       videos: app.getPath('videos'),
       gallery: galleryDir,
       recordings: recordingsDir,
+      autoclip: autoclipThumbsDir,
       userData: app.getPath('userData')
     }
   }));
+
+  ipcMain.handle('vault:status', () => vaultStatusPayload());
+  ipcMain.handle('vault:create', async (_event, password) => createVault(password));
+  ipcMain.handle('vault:unlock', async (_event, password) => unlockVault(password));
+  ipcMain.handle('vault:lock', () => {
+    clearVaultSession('manual', false);
+    return vaultStatusPayload();
+  });
+  ipcMain.handle('vault:touch', () => {
+    touchVaultSession();
+    return true;
+  });
+  ipcMain.handle('vault:list', () => {
+    requireVaultSession();
+    return vaultSessionPayload();
+  });
+  ipcMain.handle('vault:save', async (_event, payload) => saveVaultEntry(payload || {}));
+  ipcMain.handle('vault:delete', async (_event, id) => deleteVaultEntry(String(id || '')));
+  ipcMain.handle('vault:change-password', async (_event, currentPassword, nextPassword) => (
+    changeVaultMasterPassword(currentPassword, nextPassword)
+  ));
+  ipcMain.handle('vault:reset', async (_event, confirmation) => resetVault(confirmation));
+  ipcMain.handle('vault:reveal', () => {
+    if (!vaultFileExists()) return false;
+    shell.showItemInFolder(vaultFile);
+    return true;
+  });
+
+  ipcMain.handle('files:roots', () => fileRootDefinitions().map(publicFileRoot));
+  ipcMain.handle('files:pick', () => pickFileRoot());
+  ipcMain.handle('files:forget', (_event, rootId) => forgetFileRoot(rootId));
+  ipcMain.handle('files:list', (_event, rootId, relativePath) => listManagedDirectory(rootId, relativePath));
+  ipcMain.handle('files:open', (_event, rootId, relativePath) => openManagedLocation(rootId, relativePath));
+  ipcMain.handle('files:reveal', (_event, rootId, relativePath) => revealManagedLocation(rootId, relativePath));
+  ipcMain.handle('files:trash', (_event, rootId, relativePath) => trashManagedLocation(rootId, relativePath));
+  ipcMain.handle('files:rename', (_event, rootId, relativePath, nextName) => renameManagedLocation(rootId, relativePath, nextName));
+  ipcMain.handle('files:mkdir', (_event, rootId, relativePath, folderName) => createManagedFolder(rootId, relativePath, folderName));
 
   ipcMain.handle('window:minimize', () => mainWindow?.minimize());
   ipcMain.handle('window:maximize', () => {
@@ -2075,6 +3317,22 @@ function setupIpc() {
     clipboard.writeText(String(text || ''));
     return true;
   });
+  ipcMain.handle('clipboard:secret', (_event, text) => {
+    const value = String(text || '').slice(0, 4096);
+    if (!value) return false;
+    clipboard.writeText(value);
+    if (sensitiveClipboardTimer) clearTimeout(sensitiveClipboardTimer);
+    sensitiveClipboardTimer = setTimeout(() => {
+      sensitiveClipboardTimer = null;
+      try {
+        if (clipboard.readText() === value) clipboard.clear();
+      } catch {
+        /* ignore */
+      }
+    }, 45 * 1000);
+    sensitiveClipboardTimer.unref?.();
+    return true;
+  });
 
   ipcMain.handle('settings:get', () => publicSettings());
   ipcMain.handle('settings:update', async (_event, patch) => {
@@ -2112,6 +3370,7 @@ function setupIpc() {
   ipcMain.handle('share:imgur', (_event, payload) => shareImgur(payload));
 
   ipcMain.handle('ai:analyze', (_event, payload) => runAiAnalysis(payload || {}));
+  ipcMain.handle('ai:test', (_event, payload) => testAiConnection(payload || {}));
 
   ipcMain.handle('recording:set-source', (_event, displayId) => {
     recordingDisplayId = displayId;
@@ -2134,6 +3393,25 @@ function setupIpc() {
     return true;
   });
   ipcMain.handle('recording:save', (_event, payload) => saveRecording(payload));
+  ipcMain.handle('recording:save-clip', (_event, payload) => saveClipRecording(payload || {}));
+  ipcMain.handle('recording:set-clip-active', (_event, active) => {
+    clipBufferActive = Boolean(active);
+    return clipBufferActive;
+  });
+  ipcMain.handle('recording:set-auto-active', (_event, active) => {
+    autoClipActive = Boolean(active);
+    return autoClipActive;
+  });
+  ipcMain.handle('autoclip:list', () => listAutoClips());
+  ipcMain.handle('autoclip:save', (_event, payload) => saveAutoClip(payload || {}));
+  ipcMain.handle('autoclip:update', (_event, id, patch) => updateAutoClip(String(id || ''), patch || {}));
+  ipcMain.handle('autoclip:remove', (_event, id) => removeAutoClip(String(id || '')));
+  ipcMain.handle('autoclip:reveal', (_event, id) => {
+    const item = autoclips.items.find((entry) => entry.id === id);
+    if (!item) return false;
+    shell.showItemInFolder(path.join(recordingsDir, item.fileName));
+    return true;
+  });
 
   ipcMain.handle('dialog:open-image', async () => {
     const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
@@ -2217,11 +3495,13 @@ function setupIpc() {
       return;
     }
     if (action === 'open') {
+      if (focusCaptureOverlay(true)) return;
       showMainWindow();
       if (mainWindow) mainWindow.webContents.send('navigate', 'dashboard');
       return;
     }
     if (['region', 'full', 'window', 'record', 'gif'].includes(action)) {
+      if (focusCaptureOverlay(true)) return;
       showMainWindow();
       if (mainWindow) mainWindow.webContents.send('toolbar:action', action);
     }
@@ -2417,6 +3697,11 @@ app.on('window-all-closed', () => {
 
 app.on('before-quit', () => {
   quitting = true;
+  clearVaultSession('quit', false);
+  if (sensitiveClipboardTimer) {
+    clearTimeout(sensitiveClipboardTimer);
+    sensitiveClipboardTimer = null;
+  }
   stopInputHook();
   if (updateCheckTimer) clearInterval(updateCheckTimer);
   if (updateStartupTimer) clearTimeout(updateStartupTimer);

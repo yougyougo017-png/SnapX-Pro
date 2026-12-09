@@ -10,7 +10,8 @@ import {
   setBusy,
   isMac
 } from '../ui.js';
-import { state, captures } from '../state.js';
+import { state, captures, getAiStatus } from '../state.js';
+import { AUTO_BUFFER_OPTIONS, AUTO_ROLL_OPTIONS, AUTO_SENSITIVITY_OPTIONS } from '../auto-events.js';
 import { CAPTURE_MODES, CAPTURE_DELAYS, FORMAT_OPTIONS } from '../data.js';
 
 const SECTIONS = [
@@ -93,6 +94,10 @@ function sectionGeneral(settings) {
 }
 
 function sectionCapture(settings) {
+  const autoclip = settings.autoclip || {};
+  const rollOptions = (selected) => AUTO_ROLL_OPTIONS
+    .map((seconds) => `<option value="${seconds}" ${Number(selected) === seconds ? 'selected' : ''}>${seconds} seconds</option>`)
+    .join('');
   return `
     <section class="settings-panel">
       <div class="settings-panel-head">
@@ -143,6 +148,51 @@ function sectionCapture(settings) {
 
       <div class="settings-card card">
         <div class="settings-card-head">
+          <span class="settings-card-icon">${icon('sparkle', 16)}</span>
+          <div><h3>AutoClip watcher</h3><p>A local rolling buffer that saves highlights around audio spikes, reactions, and manual marks.</p></div>
+          <span class="pill green">${icon('shieldCheck', 10)} On-device</span>
+        </div>
+        <div class="settings-field-grid">
+          <div class="field">
+            <label class="field-label">Rolling buffer</label>
+            <select class="select" data-autoclip-select="bufferSeconds" data-autoclip-number>
+              ${AUTO_BUFFER_OPTIONS.map((option) => `<option value="${option.seconds}" ${Number(autoclip.bufferSeconds) === option.seconds ? 'selected' : ''}>${option.label}</option>`).join('')}
+            </select>
+          </div>
+          <div class="field">
+            <label class="field-label">Signal sensitivity</label>
+            <select class="select" data-autoclip-select="sensitivity">
+              ${AUTO_SENSITIVITY_OPTIONS.map((option) => `<option value="${option.id}" ${autoclip.sensitivity === option.id ? 'selected' : ''}>${option.label}</option>`).join('')}
+            </select>
+          </div>
+        </div>
+        <div class="settings-field-grid">
+          <div class="field">
+            <label class="field-label">Keep before the event</label>
+            <select class="select" data-autoclip-select="preRollSeconds" data-autoclip-number>${rollOptions(autoclip.preRollSeconds)}</select>
+          </div>
+          <div class="field">
+            <label class="field-label">Keep after the event</label>
+            <select class="select" data-autoclip-select="postRollSeconds" data-autoclip-number>${rollOptions(autoclip.postRollSeconds)}</select>
+          </div>
+        </div>
+        <div class="switch-row">
+          <div class="switch-copy"><b>Audio spikes</b><span>Detect sudden jumps in system or game audio.</span></div>
+          <button class="toggle ${autoclip.detectAudio !== false ? 'on' : ''}" data-autoclip-toggle="detectAudio" type="button" aria-label="Detect audio spikes"></button>
+        </div>
+        <div class="switch-row">
+          <div class="switch-copy"><b>Loud reactions</b><span>Detect peaks from the selected microphone.</span></div>
+          <button class="toggle ${autoclip.detectLoud !== false ? 'on' : ''}" data-autoclip-toggle="detectLoud" type="button" aria-label="Detect loud reactions"></button>
+        </div>
+        <div class="switch-row">
+          <div class="switch-copy"><b>Auto-save highlights</b><span>When off, events still appear in the recorder feed but no clip is written.</span></div>
+          <button class="toggle ${autoclip.autoSave !== false ? 'on' : ''}" data-autoclip-toggle="autoSave" type="button" aria-label="Auto-save AutoClip highlights"></button>
+        </div>
+        <div class="settings-inline-note">${icon('info', 12)} Audio is analyzed in memory by the recorder. Clips and thumbnails stay in Videos/SnapX Pro and your local app data.</div>
+      </div>
+
+      <div class="settings-card card">
+        <div class="settings-card-head">
           <span class="settings-card-icon">${icon('image', 16)}</span>
           <div><h3>Quality</h3><p>Lossless PNG by default. JPEG and WebP trade detail for size.</p></div>
         </div>
@@ -176,7 +226,10 @@ function sectionShortcuts(settings) {
     { key: 'region', name: 'Region capture', hint: 'Drag a precise area', icon: 'rectangle' },
     { key: 'full', name: 'Full display', hint: 'Capture the current monitor', icon: 'monitor' },
     { key: 'window', name: 'Window capture', hint: 'Pick any open window', icon: 'window' },
-    { key: 'toolbar', name: 'Floating toolbar', hint: 'Show or hide the capture bar', icon: 'panel' }
+    { key: 'toolbar', name: 'Floating toolbar', hint: 'Show or hide the capture bar', icon: 'panel' },
+    { key: 'clip10', name: 'Clip last 10 seconds', hint: 'Save the past 10s while recording or replaying', icon: 'timer' },
+    { key: 'clip30', name: 'Clip last 30 seconds', hint: 'Save the past 30s while recording or replaying', icon: 'history' },
+    { key: 'autoMark', name: 'Mark AutoClip highlight', hint: 'Save a highlight with the current event label', icon: 'sparkle' }
   ];
   return `
     <section class="settings-panel">
@@ -249,39 +302,88 @@ function secretRow({ name, title, description, placeholder, connected, iconName,
 
 function sectionIntegrations(settings) {
   const secrets = settings.secrets || {};
+  const aiStatus = getAiStatus(settings);
+  const provider = aiStatus.provider;
+  const localReady = provider === 'local' && aiStatus.ready;
   return `
     <section class="settings-panel">
       <div class="settings-panel-head">
-        <div><span class="eyebrow"><span class="line"></span>AI & Integrations</span><h2>Connect your tools</h2><p>Keys are encrypted with your operating system's secure storage and never leave this device.</p></div>
-        <span class="pill ${secrets.openaiKey ? 'green' : 'gold'}">${icon('lock', 10)} Encrypted vault</span>
+        <div><span class="eyebrow"><span class="line"></span>AI & Integrations</span><h2>Connect your tools</h2><p>Run AI in the cloud with your own key, or keep every screenshot on your machine with a local server.</p></div>
+        <span class="pill ${aiStatus.ready ? 'green' : 'gold'}" data-ai-header-badge>${icon(aiStatus.ready ? 'bolt' : 'lock', 10)} ${aiStatus.ready ? `${aiStatus.label} ready` : 'AI optional'}</span>
       </div>
 
       <div class="settings-card card">
         <div class="settings-card-head">
           <span class="settings-card-icon">${icon('ai', 16)}</span>
-          <div><h3>SnapX AI</h3><p>Optional cloud vision for OCR, summaries, code and sensitive-data detection.</p></div>
+          <div><h3>SnapX AI</h3><p>Optional vision for OCR, summaries, code and sensitive-data detection. Cloud or local.</p></div>
         </div>
-        ${secretRow({
-          name: 'openaiKey',
-          title: 'OpenAI API key',
-          description: 'Powers live OCR, summaries, code extraction, auto-blur detection and object-removal planning.',
-          placeholder: 'sk-…',
-          connected: secrets.openaiKey,
-          iconName: 'sparkle',
-          hint: 'Use a restricted project key with only the models you need. SnapX calls the OpenAI API directly.'
-        })}
         <div class="settings-field-grid integration-options">
           <div class="field">
-            <label class="field-label">Model</label>
-            <select class="select" data-setting-select="ai.model">
-              <option value="gpt-4o-mini" ${settings.ai?.model === 'gpt-4o-mini' ? 'selected' : ''}>GPT-4o mini · fast</option>
-              <option value="gpt-4o" ${settings.ai?.model === 'gpt-4o' ? 'selected' : ''}>GPT-4o · best quality</option>
-              <option value="gpt-4.1-mini" ${settings.ai?.model === 'gpt-4.1-mini' ? 'selected' : ''}>GPT-4.1 mini</option>
+            <label class="field-label">AI provider</label>
+            <select class="select" data-setting-select="ai.provider" data-ai-provider-select>
+              <option value="openai" ${provider === 'openai' ? 'selected' : ''}>OpenAI · cloud key</option>
+              <option value="local" ${provider === 'local' ? 'selected' : ''}>Local server · no key</option>
             </select>
           </div>
           <div class="field">
-            <label class="field-label">Demo mode</label>
-            <div class="settings-inline-box">${icon(secrets.openaiKey ? 'bolt' : 'sparkle', 13)} ${secrets.openaiKey ? 'Live analysis is on.' : 'Labeled demo previews are shown.'}</div>
+            <label class="field-label">Status</label>
+            <div class="settings-inline-box" data-ai-status>${icon(aiStatus.ready ? 'bolt' : 'sparkle', 13)} ${aiStatus.ready ? `${aiStatus.label} is ready.` : provider === 'local' ? 'Add a server and vision model.' : 'Add an OpenAI key to go live.'}</div>
+          </div>
+        </div>
+
+        <div data-ai-provider-panel="openai" ${provider === 'openai' ? '' : 'hidden'}>
+          ${secretRow({
+            name: 'openaiKey',
+            title: 'OpenAI API key',
+            description: 'Powers live OCR, summaries, code extraction, auto-blur detection and object-removal planning.',
+            placeholder: 'sk-…',
+            connected: secrets.openaiKey,
+            iconName: 'sparkle',
+            hint: 'Use a restricted project key with only the models you need. SnapX calls api.openai.com directly.'
+          })}
+          <div class="settings-field-grid integration-options">
+            <div class="field">
+              <label class="field-label">OpenAI model</label>
+              <select class="select" data-setting-select="ai.model">
+                <option value="gpt-4o-mini" ${settings.ai?.model === 'gpt-4o-mini' ? 'selected' : ''}>GPT-4o mini · fast</option>
+                <option value="gpt-4o" ${settings.ai?.model === 'gpt-4o' ? 'selected' : ''}>GPT-4o · best quality</option>
+                <option value="gpt-4.1-mini" ${settings.ai?.model === 'gpt-4.1-mini' ? 'selected' : ''}>GPT-4.1 mini</option>
+              </select>
+            </div>
+            <div class="field">
+              <label class="field-label">Requests go to</label>
+              <div class="settings-inline-box">${icon('cloud', 13)} api.openai.com · only when you run a cloud tool.</div>
+            </div>
+          </div>
+        </div>
+
+        <div data-ai-provider-panel="local" ${provider === 'local' ? '' : 'hidden'}>
+          <div class="integration-card ${localReady ? 'connected' : ''}" data-ai-local-card>
+            <div class="integration-head">
+              <span class="integration-icon">${icon('monitor', 18)}</span>
+              <div class="integration-copy">
+                <div class="integration-title"><b>Local AI server</b><span class="pill ${localReady ? 'green' : ''}" data-ai-local-pill>${icon(localReady ? 'check' : 'monitor', 9)} ${localReady ? 'Configured' : 'Setup needed'}</span></div>
+                <p>No API key. Works with Ollama, LM Studio, and any OpenAI-compatible vision server.</p>
+              </div>
+            </div>
+            <div class="settings-field-grid integration-options">
+              <div class="field">
+                <label class="field-label">Server address</label>
+                <input class="input" data-setting-input="ai.localBaseUrl" data-ai-local-url value="${escapeHtml(settings.ai?.localBaseUrl || '')}" placeholder="http://127.0.0.1:11434/v1" autocomplete="off" spellcheck="false">
+              </div>
+              <div class="field">
+                <label class="field-label">Vision model</label>
+                <input class="input" data-setting-input="ai.localModel" data-ai-local-model value="${escapeHtml(settings.ai?.localModel || '')}" placeholder="llava" autocomplete="off" spellcheck="false">
+              </div>
+            </div>
+            <div class="integration-hint">${icon('shieldCheck', 11)} Screenshots are sent only to the address above. No OpenAI key is used while Local AI is selected.</div>
+            <div class="integration-hint">${icon('info', 11)} Ollama: install it, then run <code>ollama pull llava</code>. LM Studio: load a vision model and start the local server.</div>
+            <div class="integration-actions">
+              <button class="btn btn-secondary btn-sm" data-ai-test type="button">${icon('bolt', 12)} Test connection</button>
+              <button class="btn btn-ghost btn-sm" data-ai-preset="ollama" type="button">Use Ollama</button>
+              <button class="btn btn-ghost btn-sm" data-ai-preset="lmstudio" type="button">Use LM Studio</button>
+            </div>
+            <div class="integration-hint" data-ai-test-result hidden></div>
           </div>
         </div>
       </div>
@@ -402,7 +504,7 @@ function sectionStorage(settings) {
 
       <div class="privacy-note-card card">
         <span class="privacy-note-icon">${icon('lock', 20)}</span>
-        <div><b>Built privacy-first</b><p>Screen captures are processed locally. Cloud AI only runs when you explicitly connect a key and press an AI tool. Secrets are encrypted with the OS secure storage.</p></div>
+        <div><b>Built privacy-first</b><p>Screen captures are processed locally. AI only runs when you press an AI tool: OpenAI uses your key, while Local AI sends the image only to your configured server. Secrets are encrypted with the OS secure storage.</p></div>
       </div>
     </section>
   `;
@@ -727,6 +829,31 @@ export function renderSettings(ctx, root, params = {}) {
     });
   });
 
+  root.querySelectorAll('[data-setting-input]').forEach((input) => {
+    input.addEventListener('change', () => {
+      const [group, key] = input.dataset.settingInput.split('.');
+      save({ [group]: { [key]: input.value.trim() } });
+      toast('Preference saved', { type: 'success', duration: 1600 });
+    });
+  });
+
+  root.querySelectorAll('[data-autoclip-select]').forEach((select) => {
+    select.addEventListener('change', () => {
+      const numeric = select.hasAttribute('data-autoclip-number');
+      save({ autoclip: { [select.dataset.autoclipSelect]: numeric ? Number(select.value) : select.value } });
+      toast('AutoClip preference saved', { type: 'success', duration: 1600 });
+    });
+  });
+
+  root.querySelectorAll('[data-autoclip-toggle]').forEach((toggle) => {
+    toggle.addEventListener('click', () => {
+      const next = !toggle.classList.contains('on');
+      toggle.classList.toggle('on', next);
+      save({ autoclip: { [toggle.dataset.autoclipToggle]: next } });
+      toast('AutoClip preference saved', { type: 'success', duration: 1600 });
+    });
+  });
+
   root.querySelectorAll('[data-default-mode]').forEach((button) => {
     button.addEventListener('click', () => {
       root.querySelectorAll('[data-default-mode]').forEach((entry) => entry.classList.toggle('active', entry === button));
@@ -792,7 +919,10 @@ export function renderSettings(ctx, root, params = {}) {
       region: 'CommandOrControl+Shift+1',
       full: 'CommandOrControl+Shift+2',
       window: 'CommandOrControl+Shift+3',
-      toolbar: 'CommandOrControl+Shift+4'
+      toolbar: 'CommandOrControl+Shift+4',
+      clip10: 'CommandOrControl+Shift+5',
+      clip30: 'CommandOrControl+Shift+6',
+      autoMark: 'CommandOrControl+Shift+7'
     };
     await save({ shortcuts: defaults });
     toast('Shortcuts reset to defaults', { type: 'success' });
@@ -837,6 +967,99 @@ export function renderSettings(ctx, root, params = {}) {
       } catch (error) {
         toast(error.message || 'Could not remove credential', { type: 'error' });
       }
+    });
+  });
+
+  const aiProviderSelect = root.querySelector('[data-ai-provider-select]');
+  const aiStatusBox = root.querySelector('[data-ai-status]');
+  const updateAiPanels = () => {
+    const provider = aiProviderSelect?.value === 'local' ? 'local' : 'openai';
+    root.querySelectorAll('[data-ai-provider-panel]').forEach((panel) => {
+      panel.hidden = panel.dataset.aiProviderPanel !== provider;
+    });
+    const localUrl = root.querySelector('[data-ai-local-url]')?.value.trim() || '';
+    const localModel = root.querySelector('[data-ai-local-model]')?.value.trim() || '';
+    const localReady = Boolean(localUrl && localModel);
+    const ready = provider === 'local' ? localReady : Boolean(state.settings?.secrets?.openaiKey);
+    if (aiStatusBox) {
+      aiStatusBox.innerHTML = `${icon(ready ? 'bolt' : 'sparkle', 13)} ${ready ? `${provider === 'local' ? 'Local AI' : 'OpenAI'} is ready.` : provider === 'local' ? 'Add a server and vision model.' : 'Add an OpenAI key to go live.'}`;
+    }
+    const headerBadge = root.querySelector('[data-ai-header-badge]');
+    if (headerBadge) {
+      headerBadge.className = `pill ${ready ? 'green' : 'gold'}`;
+      headerBadge.innerHTML = `${icon(ready ? 'bolt' : 'lock', 10)} ${ready ? `${provider === 'local' ? 'Local AI' : 'OpenAI'} ready` : 'AI optional'}`;
+    }
+    root.querySelector('[data-ai-local-card]')?.classList.toggle('connected', provider === 'local' && localReady);
+    const localPill = root.querySelector('[data-ai-local-pill]');
+    if (localPill) {
+      localPill.className = `pill ${localReady ? 'green' : ''}`;
+      localPill.innerHTML = `${icon(localReady ? 'check' : 'monitor', 9)} ${localReady ? 'Configured' : 'Setup needed'}`;
+    }
+  };
+  aiProviderSelect?.addEventListener('change', updateAiPanels);
+  root.querySelectorAll('[data-ai-local-url], [data-ai-local-model]').forEach((input) => {
+    input.addEventListener('input', updateAiPanels);
+  });
+  updateAiPanels();
+
+  const aiTestResult = root.querySelector('[data-ai-test-result]');
+  aiTestResult?.addEventListener('click', (event) => {
+    const chip = event.target.closest('[data-ai-use-model]');
+    if (!chip) return;
+    const input = root.querySelector('[data-ai-local-model]');
+    if (input) input.value = chip.dataset.aiUseModel;
+    save({ ai: { localModel: chip.dataset.aiUseModel } });
+    updateAiPanels();
+  });
+
+  root.querySelector('[data-ai-test]')?.addEventListener('click', async (event) => {
+    const button = event.currentTarget;
+    const baseUrl = root.querySelector('[data-ai-local-url]')?.value.trim() || '';
+    const model = root.querySelector('[data-ai-local-model]')?.value.trim() || '';
+    setBusy(button, true, 'Testing…');
+    if (aiTestResult) {
+      aiTestResult.hidden = true;
+      aiTestResult.className = 'integration-hint';
+    }
+    try {
+      await save({ ai: { localBaseUrl: baseUrl, localModel: model } });
+      const result = await window.snapx.ai.test({ provider: 'local', baseUrl, model });
+      if (!aiTestResult) return;
+      aiTestResult.hidden = false;
+      aiTestResult.className = `integration-hint ${result.ok ? 'ok' : 'error'}`;
+      if (result.ok) {
+        const models = Array.isArray(result.models) ? result.models : [];
+        aiTestResult.innerHTML = `${icon('check', 11)} ${escapeHtml(result.message || 'Connected.')}${models.length ? `<span class="ai-test-models">${models.map((id) => `<button class="chip" data-ai-use-model="${escapeHtml(id)}" type="button">${escapeHtml(id)}</button>`).join('')}</span>` : ''}`;
+        updateAiPanels();
+      } else {
+        aiTestResult.innerHTML = `${icon('alert', 11)} ${escapeHtml(result.message || 'Could not reach the local server.')}`;
+      }
+    } catch (error) {
+      if (aiTestResult) {
+        aiTestResult.hidden = false;
+        aiTestResult.className = 'integration-hint error';
+        aiTestResult.innerHTML = `${icon('alert', 11)} ${escapeHtml(error.message || 'Could not reach the local server.')}`;
+      }
+    } finally {
+      setBusy(button, false);
+    }
+  });
+
+  root.querySelectorAll('[data-ai-preset]').forEach((button) => {
+    button.addEventListener('click', async () => {
+      const preset = button.dataset.aiPreset;
+      const url = preset === 'lmstudio' ? 'http://127.0.0.1:1234/v1' : 'http://127.0.0.1:11434/v1';
+      const urlInput = root.querySelector('[data-ai-local-url]');
+      const modelInput = root.querySelector('[data-ai-local-model]');
+      if (urlInput) urlInput.value = url;
+      if (modelInput && preset === 'ollama' && !modelInput.value.trim()) modelInput.value = 'llava';
+      await save({ ai: { localBaseUrl: url, ...(modelInput?.value.trim() ? { localModel: modelInput.value.trim() } : {}) } });
+      updateAiPanels();
+      if (modelInput && !modelInput.value.trim()) modelInput.focus();
+      toast(preset === 'ollama' ? 'Ollama address filled in' : 'LM Studio address filled in', {
+        type: 'success',
+        detail: 'Enter the vision model you have loaded, then test the connection.'
+      });
     });
   });
 
@@ -901,7 +1124,8 @@ export function renderSettings(ctx, root, params = {}) {
       capture: { mode: 'region', delay: 0, displayId: null, includeCursor: true, copyAfterCapture: true, openEditor: false, sound: true, format: 'png', quality: 95 },
       behavior: { launchAtLogin: false, minimizeToTray: true, closeToTray: false, autoSave: true, notify: true },
       ui: { reduceMotion: false, acrylic: true, cornerRadius: 22, density: 'comfortable' },
-      shortcuts: { region: 'CommandOrControl+Shift+1', full: 'CommandOrControl+Shift+2', window: 'CommandOrControl+Shift+3', toolbar: 'CommandOrControl+Shift+4' },
+      shortcuts: { region: 'CommandOrControl+Shift+1', full: 'CommandOrControl+Shift+2', window: 'CommandOrControl+Shift+3', toolbar: 'CommandOrControl+Shift+4', clip10: 'CommandOrControl+Shift+5', clip30: 'CommandOrControl+Shift+6', autoMark: 'CommandOrControl+Shift+7' },
+      autoclip: { bufferSeconds: 60, preRollSeconds: 15, postRollSeconds: 15, sensitivity: 'balanced', detectAudio: true, detectLoud: true, autoSave: true, game: '' },
       samplesHidden: false,
       floatingToolbar: false
     };

@@ -136,7 +136,11 @@ const ICONS = {
   sliders: '<path d="M4 6h7M15 6h5M4 12h3M11 12h9M4 18h10M18 18h2"/><circle cx="13" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="16" cy="18" r="2"/>',
   cursor: '<path d="m5 3 5.5 16 2.4-6.1L19 10.5 5 3Z"/><path d="m12.9 12.9 4.1 4.1"/>',
   line: '<path d="M5 19 19 5"/><circle cx="5" cy="19" r="1.3" fill="currentColor" stroke="none"/><circle cx="19" cy="5" r="1.3" fill="currentColor" stroke="none"/>',
-  watermark: '<path d="M4 17.5 8.5 13l3 3 4-4 4 4"/><circle cx="8" cy="7" r="1.5"/><path d="M3 4h18v16H3z" opacity=".45"/>'
+  watermark: '<path d="M4 17.5 8.5 13l3 3 4-4 4 4"/><circle cx="8" cy="7" r="1.5"/><path d="M3 4h18v16H3z" opacity=".45"/>',
+  vault: '<rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="12" cy="12" r="3.4"/><path d="M12 8.6V7M15.4 12H17M12 15.4V17M8.6 12H7M5.5 7V5.7M5.5 17v1.3M18.5 7V5.7M18.5 17v1.3"/>',
+  files: '<path d="M3.5 7A2.5 2.5 0 0 1 6 4.5h3.8l1.8 2.2H18a2.5 2.5 0 0 1 2.5 2.5v8.3A2.5 2.5 0 0 1 18 20H6a2.5 2.5 0 0 1-2.5-2.5V7Z"/><path d="M7 11h10M7 14.5h7M7 18h4"/>',
+  folderPlus: '<path d="M3.5 6.5A2.5 2.5 0 0 1 6 4h4l2 2.5h6a2.5 2.5 0 0 1 2.5 2.5v8A2.5 2.5 0 0 1 18 19.5H6A2.5 2.5 0 0 1 3.5 17V6.5Z"/><path d="M12 10v6M9 13h6"/>',
+  archive: '<rect x="3" y="4" width="18" height="5" rx="1.5"/><path d="M5 9v9a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V9M9.5 13h5"/>'
 };
 
 export function icon(name, size = 20, className = '') {

@@ -11,7 +11,10 @@
   Built with Electron, vanilla ES modules, and a glass-and-gold interface that feels at home next to Discord, Windows 11, and macOS.
 </p>
 
-<p align="center"><b>New in 1.3.0</b> — a full recording studio: up to 120 fps, webcam overlay, audio mixer, system-audio capture, noise suppression, click and keystroke effects, and chapter markers.<br>
+<p align="center"><b>New in 1.5.0</b> — AutoClip: a local rolling gameplay buffer that detects highlights and saves them automatically.<br>
+<b>1.4.1</b> — local AI for Ollama and LM Studio, plus capture-reliability fixes.<br>
+<b>1.4.0</b> — an encrypted, local-only Password Vault and a path-validated File Manager for your SnapX library, recordings, and everyday folders.<br>
+<b>1.3.0</b> — a full recording studio: up to 120 fps, webcam overlay, audio mixer, system-audio capture, noise suppression, click and keystroke effects, and chapter markers.<br>
 <b>1.2.1</b> — duplicate-frame protection, automatic stitched previews, and microphone recording preview fixes.</p>
 
 ---
@@ -24,8 +27,11 @@ Snipping Tool gets the rectangle. SnapX Pro gets the whole workflow: capture, an
 - **Edit like a pro** — crop, pen, arrows, shapes, highlights, text, blur, pixelate, magnifier, color picker, layers, undo history, watermarks, and 25%–5000% zoom.
 - **Measure and sample** — a full-screen ruler with native pixel dimensions, diagonal and area, plus a system-wide color picker that copies HEX, RGB, or HSL.
 - **Generate QR codes** — turn links, text, Wi-Fi credentials, and email addresses into high-contrast PNG codes without leaving the app.
-- **AI when you want it** — on-device color extraction, 2× upscaling, and QR scanning work with no key. Connect an OpenAI key for OCR, summaries, code detection, sensitive-region detection, and removal planning.
+- **AI when you want it** — on-device color extraction, 2× upscaling, and QR scanning work with no key. Connect an OpenAI key or point SnapX at a local Ollama/LM Studio server for OCR, summaries, code detection, sensitive-region detection, and removal planning.
+- **Never miss the moment** — AutoClip keeps a 30-second to 5-minute gameplay buffer in memory, detects audio spikes and loud reactions, saves the before/after window, and rates every highlight in a local clip library.
 - **A library, not a folder** — instant search, favorites, tags, smart collections, timeline views, previews, drag-and-drop import, and local storage in your Pictures folder.
+- **Keep passwords off the cloud** — an AES-256-GCM vault with scrypt key derivation, a built-in generator, health checks, 5-minute auto-lock, and no recovery backdoor.
+- **Manage files in place** — browse the SnapX library, recordings, Pictures, Videos, Downloads, Desktop, Documents, and any folder you pick; preview, rename, create folders, and move items to the Recycle Bin or Trash without leaving the app.
 - **Batch actions and version history** — multi-select captures to favorite, tag, export, or delete together, and roll any capture back through up to 20 archived versions.
 - **Pin to screen** — float any capture above other apps, drag it anywhere, then copy, save, or close it from the hover toolbar.
 - **Share without friction** — clipboard, drag-and-drop, Discord webhooks, Imgur uploads, Google Drive handoff, and instant links.
@@ -55,6 +61,7 @@ Snipping Tool gets the rectangle. SnapX Pro gets the whole workflow: capture, an
 | Freeform lasso | — | Draw around any shape and capture only what is inside. |
 | Delayed | — | 1, 3, 5, or 10 second countdown with a cancelable ring. |
 | Video | — | Local WebM recording with 24/30/60/120 fps, quality presets, pause/resume, audio mixer, webcam overlay, effects, and chapters. |
+| AutoClip | `Ctrl/Cmd + Shift + 7` to mark | A local highlight watcher with a rolling buffer, automatic audio/reaction detection, before/after clip saves, and a dedicated clip library. |
 | GIF | — | Animated GIF with 10/12/15 fps and small/medium/large presets, saved straight into the library. |
 
 ## Scrolling capture
@@ -89,6 +96,20 @@ Click and keystroke capture uses a local global input hook only while recording 
 
 **Virtual camera:** a real camera device requires a signed Windows media-source driver or a notarized macOS Camera Extension. SnapX does not install system drivers, so the virtual-camera row is explicitly marked as unavailable; share your screen or window in Zoom, Meet, or Teams instead. This is not faked in the UI.
 
+## AutoClip
+
+Open **AutoClip** from the sidebar or choose it in the recorder to start a local highlight watcher:
+
+- **Rolling buffer** — choose 30 seconds, 60 seconds, 90 seconds, 3 minutes, or 5 minutes of gameplay kept in memory. AutoClip caps frame rate and bitrate so long buffers stay practical.
+- **Trigger modes** — system-audio spikes, microphone reaction peaks, and manual marks. The recorder analyzes levels locally and applies a cooldown so one explosion does not create a dozen clips.
+- **Before and after** — automatic events wait for a configurable post-roll, then save the pre-roll plus aftermath window. Manual marks save the configured pre-roll with a short aftermath.
+- **Confidence ratings** — every clip gets a 1–5 star rating and a plain-language label, so the best moments are easy to pick out.
+- **Clip library** — a 24-hour / 7-day / 30-day timeline, a weekday-by-hour heatmap, search, trigger and favorite filters, grid/list views, and a best-moments playlist for clips rated 4–5.
+- **Local by design** — the buffer, detector, thumbnails, and clips never leave the device. There are no uploads, accounts, or telemetry.
+- **Typed event labels** — mark kills, aces, clutches, boss kills, funny moments, or a custom label. These labels are metadata; SnapX does not read the game's kill feed or scoreboard.
+
+Clips and thumbnails are written to `Videos/SnapX Pro` and `userData/autoclip.json`. A saved clip can be played, searched, favorited, renamed, tagged, revealed in Explorer/Finder, or deleted from the AutoClip detail view. The default manual-mark shortcut is `Ctrl/Cmd + Shift + 7` and can be changed in **Settings → Shortcuts**. Detection settings live in **Settings → Capture**.
+
 ## Pro tools
 
 Open **Capture Studio → Pro tools** or press `Ctrl/Cmd + K` and search for any tool:
@@ -114,18 +135,20 @@ The canvas editor is built for real work, not demos:
 
 ## AI Studio
 
-SnapX Pro separates **on-device tools** from **optional cloud AI**:
+SnapX Pro separates **on-device tools** from **optional AI**:
 
 | Tool | Runs locally | Notes |
 | --- | --- | --- |
 | Color palette | Yes | Extracts real colors from the selected pixels. |
 | Smart upscale | Yes | 2× high-quality resampling, saveable to the library. |
 | QR scanner | Yes | Uses jsQR locally; no image leaves the device. |
-| OCR | With OpenAI key | Without a key, a clearly labeled sample result is shown. |
-| Screenshot summary | With OpenAI key | Without a key, a clearly labeled sample result is shown. |
-| Code detection | With OpenAI key | Extracts code and an explanation. |
-| Sensitive-region detection | With OpenAI key | Returns regions for local pixel blur. |
-| Object removal | With OpenAI key | Generates a removal plan. Generative fill is on the roadmap. |
+| OCR | With OpenAI or local AI | Without either, a clearly labeled sample result is shown. |
+| Screenshot summary | With OpenAI or local AI | Without either, a clearly labeled sample result is shown. |
+| Code detection | With OpenAI or local AI | Extracts code and an explanation. |
+| Sensitive-region detection | With OpenAI or local AI | Returns regions for local pixel blur. |
+| Object removal | With OpenAI or local AI | Generates a removal plan. Generative fill is on the roadmap. |
+
+Cloud AI uses your OpenAI key. **Local AI** talks to any OpenAI-compatible server, including Ollama and LM Studio, with no API key. Set the server address and a vision-capable model in **Settings → AI & integrations**; screenshots go only to that address. Ollama users can install it and run `ollama pull llava` (or another vision model) before testing the connection.
 
 API keys are stored with Electron `safeStorage` and never exposed to the renderer. Sample results are always labeled **Demo**; they are never presented as analysis of your capture.
 
@@ -141,6 +164,35 @@ API keys are stored with Electron `safeStorage` and never exposed to the rendere
 - Local vault count and storage meter
 
 Sample captures ship with the app so the gallery never looks empty. Every sample card and preview is labeled **Sample capture**, and samples stay read-only in batch actions.
+
+## Password Vault
+
+The **Password Vault** tab is a local password manager built around an encrypted file, not a cloud account or an OS keychain entry:
+
+- Credentials are encrypted with **AES-256-GCM** and a key derived from your master password with **scrypt** (`N=32768`, `r=8`, `p=1`); the salt is generated when the vault is created or its master password is changed, and a fresh initialization vector is used for every save
+- The master password is never stored, logged, or sent anywhere. There is no recovery key, reset email, or vendor backdoor — losing the master password means losing the vault contents
+- The derived key is wiped from memory after **5 minutes idle**, when you lock the vault, when the window closes, or when the app quits
+- Search and filter by category or favorites, copy usernames, reveal or copy passwords, and open saved websites
+- Generate strong passwords locally with the Web Crypto API and check vault health for weak, reused, or unstarred credentials
+- Change the master password from **Vault settings**; SnapX re-encrypts the existing vault with a new salt and key
+- **Reset vault** is intentionally destructive: it removes the encrypted vault file only after you type `DELETE`
+- Passwords copied through the secure clipboard channel are cleared after 45 seconds if the clipboard still contains that password
+
+The vault lives at `userData/vault.json` as an encrypted envelope. It is not synchronized, indexed, or uploaded. Passwords are decrypted only in the main process and sent to the renderer while the vault is unlocked so the interface can display them when you ask.
+
+## File Manager
+
+The **File Manager** tab browses local folders without turning SnapX into a cloud drive:
+
+- Sidebar roots for the SnapX library, recordings, Desktop, Documents, Downloads, Pictures, and Videos
+- **Choose a folder** adds any additional local folder for the current session; picked roots are intentionally forgotten on restart
+- List or grid layout, search within the current folder, and sort by name, modified time, size, or type
+- Preview images, video, and audio in the app; open other files with their default app or reveal them in Explorer/Finder
+- Rename files and folders, create folders, and refresh the current directory
+- Deletes use the system Recycle Bin (Windows) or Trash (macOS), so files can be restored outside SnapX
+- Renaming or trashing a capture in the SnapX library also updates the gallery metadata; changing a library file is reflected the next time the gallery refreshes
+
+Every read, write, rename, and delete is resolved and validated in the main process. The renderer cannot pass absolute paths, `..` traversal, or symlinks that escape the selected root. The file preview protocol (`snapx://fs/...`) uses the same validation before serving a file.
 
 ## Version history
 
@@ -222,17 +274,19 @@ SnapX Pro is local-first by default:
 - Captures are stored in `Pictures/SnapX Pro`
 - Recordings are stored in `Videos/SnapX Pro`
 - Gallery metadata, settings, and secrets live in Electron's per-user `userData` folder
+- Password-vault entries live in `userData/vault.json` as an AES-256-GCM envelope; the master password and derived key are never written to disk
+- File Manager picked folders are kept in memory for the current session only; no folder index is uploaded or persisted
 - No telemetry, no analytics, no background uploads
-- Cloud AI only runs when you explicitly connect an OpenAI key
+- AI only runs when you trigger a tool: OpenAI uses your key, and Local AI sends the image only to the server address you configure
 - Discord/Imgur sharing only runs when you configure credentials and press Share
 
-The renderer is sandboxed with `contextIsolation`, no Node integration, a strict CSP, and a narrow preload bridge. Capture images are served through a custom `snapx://` protocol with path traversal protection.
+The renderer is sandboxed with `contextIsolation`, no Node integration, a strict CSP, and a narrow preload bridge. Capture images and File Manager previews are served through a custom `snapx://` protocol with path traversal and symlink-escape protection. Vault cryptography, file-system validation, and Recycle Bin/Trash moves all run in the main process.
 
 ## Architecture
 
 ```
 electron/
-  main.js          Main process, windows, IPC, capture, gallery, AI, sharing, tray
+  main.js          Main process, windows, IPC, capture, gallery, vault cryptography, file-manager access, AI, sharing, tray
   preload.js       Narrow renderer bridge
   pin-preload.js   Bridge for floating pinned captures
   overlay.html/js  Full-screen capture overlay with crosshair, magnifier, lasso
@@ -244,6 +298,7 @@ src/
   index.html       App shell, CSP, titlebar, sidebar, overlays
   pin.html         Floating pinned capture window
   styles.css       Design system, themes, layouts, responsive rules
+  vault-files.css  Password Vault and File Manager layouts
   pin.css          Pinned capture styling
   js/
     app.js         Boot, routing, command palette, activity, drag/drop
@@ -257,7 +312,7 @@ src/
     editor.js      Canvas editor
     themes.js      11 signature + 3 community themes
     data.js        Modes, tools, sample captures, demo AI results
-    views/         Dashboard, gallery, capture, studio, themes, settings
+    views/         Dashboard, gallery, capture, studio, themes, settings, vault, files
 ```
 
 ## Updates

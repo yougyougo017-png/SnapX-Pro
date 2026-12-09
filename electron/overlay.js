@@ -46,6 +46,8 @@
   let toastTimer = null;
   let pixelCanvas = null;
   let pixelContext = null;
+  let finalizing = false;
+  let confirmWatchdog = null;
 
   function toast(message) {
     toastEl.textContent = message;
@@ -263,6 +265,7 @@
   }
 
   function resetSelection() {
+    state.dragging = false;
     state.rect = null;
     state.lassoPoints = [];
     state.lassoBounds = null;
@@ -375,7 +378,47 @@
     hintText.textContent = `${Math.round(bounds.width * scale.x)} × ${Math.round(bounds.height * scale.y)} px lasso selected`;
   }
 
-  function finalizeCapture() {
+  function resetAfterFailedConfirm(message) {
+    finalizing = false;
+    clearTimeout(confirmWatchdog);
+    confirmWatchdog = null;
+    document.body.classList.remove('capturing');
+    captureBtn.disabled = !state.ready;
+    cancelBtn.disabled = false;
+    toast(message);
+  }
+
+  function armConfirmWatchdog() {
+    clearTimeout(confirmWatchdog);
+    confirmWatchdog = setTimeout(() => {
+      if (!finalizing) return;
+      resetAfterFailedConfirm('Capture did not finish — press Capture again');
+    }, 4000);
+  }
+
+  async function ensureShotReady() {
+    const image = shotEl;
+    if (image.complete && image.naturalWidth) return true;
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (ok) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        image.removeEventListener('load', onLoad);
+        image.removeEventListener('error', onError);
+        resolve(Boolean(ok) && image.complete && image.naturalWidth > 0);
+      };
+      const onLoad = () => finish(true);
+      const onError = () => finish(false);
+      const timer = setTimeout(() => finish(image.complete && image.naturalWidth > 0), 2500);
+      image.addEventListener('load', onLoad);
+      image.addEventListener('error', onError);
+    });
+  }
+
+  async function finalizeCapture() {
+    if (finalizing) return;
     if (state.mode === 'ruler') {
       finalizeRuler();
       return;
@@ -385,62 +428,91 @@
       return;
     }
     if (!state.ready) return;
-    const image = shotEl;
-    if (!image.complete || !image.naturalWidth) {
-      toast('The screenshot is still loading');
-      return;
-    }
-    const scaleX = image.naturalWidth / window.innerWidth;
-    const scaleY = image.naturalHeight / window.innerHeight;
-    const canvas = document.createElement('canvas');
-    const context = canvas.getContext('2d');
-    let source;
-
-    if (state.mode === 'lasso' && state.lassoBounds) {
-      source = state.lassoBounds;
-    } else {
-      source = state.rect;
-    }
-    if (!source) return;
-
-    const sx = Math.max(0, Math.floor(source.x * scaleX));
-    const sy = Math.max(0, Math.floor(source.y * scaleY));
-    const sw = Math.max(1, Math.min(image.naturalWidth - sx, Math.round(source.width * scaleX)));
-    const sh = Math.max(1, Math.min(image.naturalHeight - sy, Math.round(source.height * scaleY)));
-    canvas.width = sw;
-    canvas.height = sh;
-
-    context.imageSmoothingEnabled = true;
-    context.imageSmoothingQuality = 'high';
-
-    if (state.mode === 'lasso' && state.lassoPoints.length > 2) {
-      context.save();
-      context.beginPath();
-      state.lassoPoints.forEach((point, index) => {
-        const px = point.x * scaleX - sx;
-        const py = point.y * scaleY - sy;
-        if (index === 0) context.moveTo(px, py);
-        else context.lineTo(px, py);
-      });
-      context.closePath();
-      context.clip();
-      context.drawImage(image, -sx, -sy, image.naturalWidth, image.naturalHeight);
-      context.restore();
-    } else {
-      context.drawImage(image, sx, sy, sw, sh, 0, 0, sw, sh);
-    }
-
-    const dataUrl = canvas.toDataURL('image/png');
-    document.body.classList.add('capturing');
+    finalizing = true;
     captureBtn.disabled = true;
     cancelBtn.disabled = true;
-    toast('Capturing…');
-    setTimeout(() => {
-      window.snapxOverlay.confirm({ dataUrl, width: sw, height: sh });
-    }, 130);
+    try {
+      if (!(await ensureShotReady())) {
+        resetAfterFailedConfirm('The screenshot could not be prepared — try again');
+        return;
+      }
+      if (!finalizing) return;
+      const image = shotEl;
+      const scaleX = image.naturalWidth / window.innerWidth;
+      const scaleY = image.naturalHeight / window.innerHeight;
+      const canvas = document.createElement('canvas');
+      const context = canvas.getContext('2d');
+      if (!context) {
+        resetAfterFailedConfirm('This capture could not be rendered — try again');
+        return;
+      }
+      let source;
+
+      if (state.mode === 'lasso' && state.lassoBounds) {
+        source = state.lassoBounds;
+      } else {
+        source = state.rect;
+      }
+      if (!source) {
+        resetAfterFailedConfirm('Select an area first');
+        return;
+      }
+
+      const sx = Math.max(0, Math.floor(source.x * scaleX));
+      const sy = Math.max(0, Math.floor(source.y * scaleY));
+      const sw = Math.max(1, Math.min(image.naturalWidth - sx, Math.round(source.width * scaleX)));
+      const sh = Math.max(1, Math.min(image.naturalHeight - sy, Math.round(source.height * scaleY)));
+      canvas.width = sw;
+      canvas.height = sh;
+
+      context.imageSmoothingEnabled = true;
+      context.imageSmoothingQuality = 'high';
+
+      if (state.mode === 'lasso' && state.lassoPoints.length > 2) {
+        context.save();
+        context.beginPath();
+        state.lassoPoints.forEach((point, index) => {
+          const px = point.x * scaleX - sx;
+          const py = point.y * scaleY - sy;
+          if (index === 0) context.moveTo(px, py);
+          else context.lineTo(px, py);
+        });
+        context.closePath();
+        context.clip();
+        context.drawImage(image, -sx, -sy, image.naturalWidth, image.naturalHeight);
+        context.restore();
+      } else {
+        context.drawImage(image, sx, sy, sw, sh, 0, 0, sw, sh);
+      }
+
+      let dataUrl;
+      try {
+        dataUrl = canvas.toDataURL('image/png');
+      } catch {
+        resetAfterFailedConfirm('This capture could not be saved — try again');
+        return;
+      }
+
+      document.body.classList.add('capturing');
+      toast('Capturing…');
+      armConfirmWatchdog();
+      setTimeout(() => {
+        if (!finalizing) return;
+        try {
+          window.snapxOverlay.confirm({ dataUrl, width: sw, height: sh });
+        } catch {
+          resetAfterFailedConfirm('Capture did not finish — press Capture again');
+        }
+      }, 130);
+    } catch (error) {
+      resetAfterFailedConfirm(error?.message || 'Capture did not finish — press Capture again');
+    }
   }
 
   function cancel() {
+    clearTimeout(confirmWatchdog);
+    confirmWatchdog = null;
+    finalizing = false;
     if (state.dragging) {
       resetSelection();
       return;
@@ -606,6 +678,27 @@
   document.addEventListener('contextmenu', (event) => {
     event.preventDefault();
     cancel();
+  });
+
+  window.snapxOverlay.onNudge?.(() => {
+    toast('Finish or cancel this capture first');
+  });
+
+  window.snapxOverlay.onGlobalKey?.((key) => {
+    if (key === 'Escape') {
+      cancel();
+      return;
+    }
+    if (key !== 'Enter') return;
+    if (state.mode === 'ruler' || state.mode === 'picker') {
+      finalizeCapture();
+      return;
+    }
+    if (!state.ready) {
+      toast('Drag to select an area first');
+      return;
+    }
+    finalizeCapture();
   });
 
   cancelBtn.addEventListener('click', cancel);

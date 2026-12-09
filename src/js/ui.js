@@ -12,6 +12,12 @@ export function escapeHtml(value) {
     .replace(/'/g, '&#39;');
 }
 
+export function errorText(error, fallback = 'Something went wrong.') {
+  const message = String(error?.message || error || '').trim();
+  const cleaned = message.replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/i, '');
+  return cleaned || fallback;
+}
+
 export function clamp(value, min, max) {
   return Math.max(min, Math.min(max, value));
 }

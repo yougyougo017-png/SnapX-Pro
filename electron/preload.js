@@ -66,14 +66,41 @@ contextBridge.exposeInMainWorld('snapx', {
   },
   clipboard: {
     image: (dataUrl) => ipcRenderer.invoke('clipboard:image', dataUrl),
-    text: (text) => ipcRenderer.invoke('clipboard:text', text)
+    text: (text) => ipcRenderer.invoke('clipboard:text', text),
+    secret: (text) => ipcRenderer.invoke('clipboard:secret', text)
+  },
+  vault: {
+    status: () => ipcRenderer.invoke('vault:status'),
+    create: (password) => ipcRenderer.invoke('vault:create', password),
+    unlock: (password) => ipcRenderer.invoke('vault:unlock', password),
+    lock: () => ipcRenderer.invoke('vault:lock'),
+    touch: () => ipcRenderer.invoke('vault:touch'),
+    list: () => ipcRenderer.invoke('vault:list'),
+    save: (payload) => ipcRenderer.invoke('vault:save', payload),
+    remove: (id) => ipcRenderer.invoke('vault:delete', id),
+    changePassword: (currentPassword, nextPassword) => ipcRenderer.invoke('vault:change-password', currentPassword, nextPassword),
+    reset: (confirmation) => ipcRenderer.invoke('vault:reset', confirmation),
+    reveal: () => ipcRenderer.invoke('vault:reveal'),
+    onLocked: (callback) => on('vault:locked', callback)
+  },
+  files: {
+    roots: () => ipcRenderer.invoke('files:roots'),
+    pick: () => ipcRenderer.invoke('files:pick'),
+    forget: (rootId) => ipcRenderer.invoke('files:forget', rootId),
+    list: (rootId, relativePath) => ipcRenderer.invoke('files:list', rootId, relativePath),
+    open: (rootId, relativePath) => ipcRenderer.invoke('files:open', rootId, relativePath),
+    reveal: (rootId, relativePath) => ipcRenderer.invoke('files:reveal', rootId, relativePath),
+    trash: (rootId, relativePath) => ipcRenderer.invoke('files:trash', rootId, relativePath),
+    rename: (rootId, relativePath, nextName) => ipcRenderer.invoke('files:rename', rootId, relativePath, nextName),
+    mkdir: (rootId, relativePath, folderName) => ipcRenderer.invoke('files:mkdir', rootId, relativePath, folderName)
   },
   share: {
     discord: (payload) => ipcRenderer.invoke('share:discord', payload),
     imgur: (payload) => ipcRenderer.invoke('share:imgur', payload)
   },
   ai: {
-    analyze: (payload) => ipcRenderer.invoke('ai:analyze', payload)
+    analyze: (payload) => ipcRenderer.invoke('ai:analyze', payload),
+    test: (payload) => ipcRenderer.invoke('ai:test', payload)
   },
   tools: {
     open: (mode) => ipcRenderer.invoke('tools:open', mode),
@@ -85,7 +112,19 @@ contextBridge.exposeInMainWorld('snapx', {
     inputStart: () => ipcRenderer.invoke('recording:input-start'),
     inputStop: () => ipcRenderer.invoke('recording:input-stop'),
     onInput: (callback) => on('recording:input', callback),
-    save: (payload) => ipcRenderer.invoke('recording:save', payload)
+    save: (payload) => ipcRenderer.invoke('recording:save', payload),
+    saveClip: (payload) => ipcRenderer.invoke('recording:save-clip', payload),
+    setClipActive: (active) => ipcRenderer.invoke('recording:set-clip-active', active),
+    setAutoActive: (active) => ipcRenderer.invoke('recording:set-auto-active', active),
+    onClipRequest: (callback) => on('recording:clip-request', callback),
+    onAutoMark: (callback) => on('autoclip:mark-request', callback)
+  },
+  autoclip: {
+    list: () => ipcRenderer.invoke('autoclip:list'),
+    save: (payload) => ipcRenderer.invoke('autoclip:save', payload),
+    update: (id, patch) => ipcRenderer.invoke('autoclip:update', id, patch),
+    remove: (id) => ipcRenderer.invoke('autoclip:remove', id),
+    reveal: (id) => ipcRenderer.invoke('autoclip:reveal', id)
   },
   updates: {
     status: () => ipcRenderer.invoke('update:status'),

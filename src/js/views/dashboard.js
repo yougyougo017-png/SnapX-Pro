@@ -10,7 +10,8 @@ import {
 import {
   state,
   captures,
-  totalBytes
+  totalBytes,
+  getAiStatus
 } from '../state.js';
 import { QUICK_MODES } from '../data.js';
 
@@ -90,6 +91,7 @@ export function renderDashboard(ctx) {
   const now = new Date();
   const dateLabel = now.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' });
   const permission = state.screenPermission;
+  const aiStatus = getAiStatus(state.settings);
 
   ctx.root.innerHTML = `
     <div class="page dashboard-page">
@@ -231,7 +233,7 @@ export function renderDashboard(ctx) {
               <button class="ai-action" data-ai-quick="summary" type="button">${icon('sparkle', 12)} Summarize</button>
             </div>
             <div class="ai-footer">
-              <span class="mini-note">${icon('lock', 11)} ${state.settings?.secrets?.openaiKey ? 'Live OpenAI connected' : 'Demo mode · add your key'}</span>
+              <span class="mini-note">${icon('lock', 11)} ${aiStatus.ready ? `${aiStatus.label} connected` : 'Demo mode · set up AI'}</span>
               <button class="ai-open" data-nav="ai" type="button">Open studio ${icon('arrowRight', 12)}</button>
             </div>
           </section>
@@ -249,7 +251,7 @@ export function renderDashboard(ctx) {
               </div>
               <div class="timeline-item">
                 <span class="timeline-icon">${icon('sparkle', 9)}</span>
-                <div class="timeline-copy"><b>AI Studio available</b><span>${state.settings?.secrets?.openaiKey ? 'OpenAI connected' : 'Demo previews ready'}</span></div>
+                <div class="timeline-copy"><b>AI Studio available</b><span>${aiStatus.ready ? `${aiStatus.label} connected` : 'Demo previews ready'}</span></div>
                 <span class="timeline-time">now</span>
               </div>
               <div class="timeline-item">
