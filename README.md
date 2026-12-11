@@ -11,7 +11,8 @@
   Built with Electron, vanilla ES modules, and a glass-and-gold interface that feels at home next to Discord, Windows 11, and macOS.
 </p>
 
-<p align="center"><b>New in 1.5.0</b> — AutoClip: a local rolling gameplay buffer that detects highlights and saves them automatically.<br>
+<p align="center"><b>New in 1.6.0</b> — long-form recording: video streams to disk as it is captured, so sessions can run for hours without a memory ceiling.<br>
+<b>1.5.0</b> — AutoClip: a local rolling gameplay buffer that detects highlights and saves them automatically.<br>
 <b>1.4.1</b> — local AI for Ollama and LM Studio, plus capture-reliability fixes.<br>
 <b>1.4.0</b> — an encrypted, local-only Password Vault and a path-validated File Manager for your SnapX library, recordings, and everyday folders.<br>
 <b>1.3.0</b> — a full recording studio: up to 120 fps, webcam overlay, audio mixer, system-audio capture, noise suppression, click and keystroke effects, and chapter markers.<br>
@@ -90,7 +91,8 @@ The recorder captures a display locally as WebM or GIF:
 - **Click effects**: a ripple appears wherever you click while recording
 - **Keystroke display**: on-screen key pills for shortcuts and typing; bare modifier keys are skipped
 - **Chapters**: add named markers with the button, the `C` shortcut, or the chapter field; they are saved beside the video as `*.chapters.json` and shown in the result card with a copy-list action
-- Recordings are written directly to `Videos/SnapX Pro`; GIFs are saved into the library
+- **Long sessions**: video chunks stream straight to disk while recording instead of being held in memory, so there is no built-in one-hour ceiling. The timer switches to hours after 60 minutes, free disk space is shown in the recorder, and capture stops safely before the drive fills
+- Recordings are streamed directly to `Videos/SnapX Pro`; GIFs are saved into the library
 
 Click and keystroke capture uses a local global input hook only while recording and only when those effects are enabled. It requires Accessibility permission on macOS; Windows works without an extra prompt. Nothing is uploaded.
 

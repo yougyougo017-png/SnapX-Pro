@@ -24,17 +24,28 @@ import {
 
 function formatDuration(ms) {
   const total = Math.floor(ms / 1000);
-  const minutes = Math.floor(total / 60);
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
   const seconds = total % 60;
+  if (hours > 0) {
+    return `${hours}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+  }
   const tenths = Math.floor((ms % 1000) / 100);
   return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}.${tenths}`;
 }
 
-function formatChapterTime(ms) {
+function formatDurationShort(ms) {
   const total = Math.max(0, Math.floor(ms / 1000));
-  const minutes = Math.floor(total / 60);
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
   const seconds = total % 60;
-  return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+  return hours > 0
+    ? `${hours}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`
+    : `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+}
+
+function formatChapterTime(ms) {
+  return formatDurationShort(ms);
 }
 
 function supportedMime(hasAudio) {
@@ -112,6 +123,12 @@ export async function openRecorder(ctx, initialMode = 'video') {
   let compositeTimer = null;
   let recorder = null;
   let chunks = [];
+  let diskSession = null;
+  let chunkChain = Promise.resolve();
+  let diskMonitor = null;
+  let diskWarned = false;
+  let diskWriteError = null;
+  let recordingTitle = '';
   let gifFrames = [];
   let gifTimer = null;
   let timer = null;
@@ -404,6 +421,7 @@ export async function openRecorder(ctx, initialMode = 'video') {
             <div><span>Audio</span><b data-recorder-audio>Microphone off</b></div>
             <div><span>Effects</span><b data-recorder-effects>Clean frame</b></div>
             <div><span>Quality</span><b data-recorder-quality-label>High · local</b></div>
+            <div><span>Disk</span><b data-recorder-disk>Checking…</b></div>
           </div>
           <div class="recorder-actions">
             <button class="btn btn-primary btn-lg btn-block" data-recorder-start type="button">${icon('record', 16)} Start recording</button>
@@ -414,7 +432,7 @@ export async function openRecorder(ctx, initialMode = 'video') {
             </div>
             <button class="btn btn-secondary btn-block" data-recorder-cancel type="button">Cancel</button>
           </div>
-          <div class="recorder-note">${icon('lock', 12)} Recordings are written directly to your Videos folder.</div>
+          <div class="recorder-note">${icon('lock', 12)} Recordings stream straight to your Videos folder — no time limit and no memory ceiling.</div>
         </aside>
       </div>
     `,
@@ -444,6 +462,7 @@ export async function openRecorder(ctx, initialMode = 'video') {
   const audioEl = modal.modal.querySelector('[data-recorder-audio]');
   const effectsEl = modal.modal.querySelector('[data-recorder-effects]');
   const qualityLabelEl = modal.modal.querySelector('[data-recorder-quality-label]');
+  const diskEl = modal.modal.querySelector('[data-recorder-disk]');
   const displaySelect = modal.modal.querySelector('[data-recorder-display]');
   const fpsSelect = modal.modal.querySelector('[data-recorder-fps]');
   const qualitySelect = modal.modal.querySelector('[data-recorder-quality]');
@@ -1180,6 +1199,92 @@ export async function openRecorder(ctx, initialMode = 'video') {
     pausedEl.hidden = true;
     live.classList.remove('paused');
     if (webcamPreview) webcamPreview.hidden = !webcamPreferred;
+    stopDiskMonitor();
+    window.snapx.recordings.setAwake(false).catch(() => {});
+  }
+
+  const LOW_DISK_BYTES = 2 * 1024 * 1024 * 1024;
+  const MIN_FREE_BYTES = 512 * 1024 * 1024;
+
+  async function refreshDiskSpace() {
+    const api = window.snapx.recordings;
+    const space = typeof api.diskSpace === 'function' ? await api.diskSpace().catch(() => null) : null;
+    if (!diskEl) return space;
+    if (space) {
+      diskEl.textContent = `${formatBytes(space.free)} free`;
+      diskEl.classList.toggle('warn', space.free < LOW_DISK_BYTES);
+    } else {
+      diskEl.textContent = 'Unavailable';
+    }
+    return space;
+  }
+
+  async function checkDiskSpace() {
+    if (!recording || mode !== 'video' || !diskSession) return;
+    const space = await window.snapx.recordings.diskSpace().catch(() => null);
+    if (!space) return;
+    if (diskEl) {
+      diskEl.textContent = `${formatBytes(space.free)} free`;
+      diskEl.classList.toggle('warn', space.free < LOW_DISK_BYTES);
+    }
+    if (space.free < MIN_FREE_BYTES) {
+      stopDiskMonitor();
+      toast('Recording stopped — disk is nearly full', {
+        type: 'error',
+        detail: 'SnapX kept everything written so far. Free up space before recording again.'
+      });
+      stopRecording(true);
+    } else if (!diskWarned && space.free < LOW_DISK_BYTES) {
+      diskWarned = true;
+      toast('Low disk space', {
+        type: 'info',
+        detail: `${formatBytes(space.free)} free. SnapX will stop safely before the drive fills.`
+      });
+    }
+  }
+
+  function startDiskMonitor() {
+    stopDiskMonitor();
+    diskWarned = false;
+    if (!diskSession) return;
+    refreshDiskSpace();
+    diskMonitor = setInterval(checkDiskSpace, 30000);
+  }
+
+  function stopDiskMonitor() {
+    if (diskMonitor) clearInterval(diskMonitor);
+    diskMonitor = null;
+  }
+
+  function enqueueDiskChunk(blob) {
+    if (!diskSession) return;
+    const sessionId = diskSession.id;
+    chunkChain = chunkChain.then(async () => {
+      if (diskWriteError) return;
+      const buffer = await blob.arrayBuffer();
+      if (!buffer.byteLength) return;
+      const result = await window.snapx.recordings.appendChunk(sessionId, buffer);
+      if (diskSession?.id === sessionId && result?.bytes) diskSession.bytes = result.bytes;
+    }).catch((error) => {
+      if (!diskWriteError) {
+        diskWriteError = error;
+        toast('Recording could not reach the disk', {
+          type: 'error',
+          detail: error.message || 'Free up space, then try again.'
+        });
+      }
+      if (recording && !finishing) stopRecording(true);
+    });
+    return chunkChain;
+  }
+
+  async function discardDiskSession() {
+    stopDiskMonitor();
+    const session = diskSession;
+    diskSession = null;
+    if (!session) return;
+    await chunkChain.catch(() => {});
+    await window.snapx.recordings.abortFile(session.id).catch(() => {});
   }
 
   function activeElapsed() {
@@ -1539,8 +1644,14 @@ export async function openRecorder(ctx, initialMode = 'video') {
       paused = false;
       pausedTotal = 0;
       recording = true;
+      finishing = false;
       chunks = [];
+      diskSession = null;
+      chunkChain = Promise.resolve();
+      diskWriteError = null;
+      diskWarned = false;
       gifFrames = [];
+      recordingTitle = `Screen recording · ${new Date().toLocaleDateString()}`;
       if (mode !== 'gif') {
         const autoMode = mode === 'auto';
         clipBuffer = new WebmClipBuffer({
@@ -1594,15 +1705,42 @@ export async function openRecorder(ctx, initialMode = 'video') {
         const bitrate = mode === 'auto'
           ? Math.min(8_000_000, qualityBitrate)
           : Math.min(24_000_000, Math.round(qualityBitrate * (fps >= 120 ? 1.6 : 1)));
+        if (mode === 'video') {
+          const space = await refreshDiskSpace();
+          if (space && space.free < MIN_FREE_BYTES) {
+            throw new Error(`Not enough free disk space (${formatBytes(space.free)} available). Free up at least 512 MB and try again.`);
+          }
+          try {
+            diskSession = await window.snapx.recordings.startFile({
+              title: recordingTitle,
+              prefix: 'snapx',
+              extension: 'webm'
+            });
+          } catch (error) {
+            diskSession = null;
+            toast('Streaming to disk unavailable', {
+              type: 'info',
+              detail: 'This recording will stay in memory, which may limit very long captures.'
+            });
+            console.warn('SnapX disk streaming unavailable:', error);
+          }
+        }
         recorder = new MediaRecorder(recordStream, {
           mimeType: supportedMime(audioTracks.length > 0),
           videoBitsPerSecond: bitrate
         });
         recorder.ondataavailable = (event) => {
-          if (mode !== 'replay' && mode !== 'auto' && event.data?.size) chunks.push(event.data);
-          if (clipBuffer && event.data?.size) clipBuffer.push(event.data).catch(() => {});
+          const data = event.data;
+          if (!data?.size) return;
+          if (mode === 'video' && diskSession) enqueueDiskChunk(data);
+          else if (mode !== 'replay' && mode !== 'auto') chunks.push(data);
+          if (clipBuffer) clipBuffer.push(data).catch(() => {});
         };
         recorder.start(250);
+        if (mode === 'video') {
+          window.snapx.recordings.setAwake(true).catch(() => {});
+          startDiskMonitor();
+        }
         const audioParts = [];
         if (micStream) audioParts.push('mic');
         if (stream.getAudioTracks().length) audioParts.push('system');
@@ -1657,6 +1795,9 @@ export async function openRecorder(ctx, initialMode = 'video') {
         toast(mode === 'gif' ? 'GIF recording started' : 'Screen recording started', { type: 'info' });
       }
     } catch (error) {
+      await discardDiskSession();
+      recording = false;
+      finishing = false;
       window.snapx.recordings.setClipActive(false).catch(() => {});
       window.snapx.recordings.setAutoActive(false).catch(() => {});
       clipBuffer = null;
@@ -1766,25 +1907,50 @@ export async function openRecorder(ctx, initialMode = 'video') {
           recorder.stop();
         });
         if (!save) {
+          await discardDiskSession();
           toast('Recording discarded');
           return;
         }
         stopBtn.disabled = true;
         pauseBtn.disabled = true;
         stopBtn.innerHTML = `<span class="spinner"></span> Saving recording…`;
-        const blob = new Blob(chunks, { type: recorder?.mimeType || 'video/webm' });
-        if (!blob.size) throw new Error('The recording was empty.');
-        const dataUrl = await blobToDataUrl(blob);
-        const response = await window.snapx.recordings.save({
-          dataUrl,
-          extension: 'webm',
-          title: `Screen recording · ${new Date().toLocaleDateString()}`,
-          chapters: chapters.map((chapter) => ({ t: chapter.t, label: chapter.label })),
-          duration: Math.round(elapsed)
-        });
-        savedResult = response;
-        showSavedResult(modal, response, dataUrl, elapsed, 'video', blob.size);
-        toast('Recording saved', { type: 'success', detail: response.filePath || '' });
+        const safeChapters = chapters.map((chapter) => ({ t: chapter.t, label: chapter.label }));
+        if (diskSession) {
+          await chunkChain.catch(() => {});
+          const session = diskSession;
+          diskSession = null;
+          stopDiskMonitor();
+          const response = await window.snapx.recordings.finishFile(session.id, {
+            title: recordingTitle,
+            chapters: safeChapters,
+            duration: Math.round(elapsed)
+          });
+          savedResult = response;
+          const previewUrl = response.fileName
+            ? `snapx://autoclip/${encodeURIComponent(response.fileName)}`
+            : '';
+          showSavedResult(modal, response, '', elapsed, 'video', response.bytes || 0, previewUrl);
+          toast(response.partial ? 'Recording saved with warnings' : 'Recording saved', {
+            type: response.partial ? 'info' : 'success',
+            detail: response.partial
+              ? `Saved ${formatBytes(response.bytes || 0)} before the disk error. ${response.filePath || ''}`
+              : response.filePath || ''
+          });
+        } else {
+          const blob = new Blob(chunks, { type: recorder?.mimeType || 'video/webm' });
+          if (!blob.size) throw new Error('The recording was empty.');
+          const dataUrl = await blobToDataUrl(blob);
+          const response = await window.snapx.recordings.save({
+            dataUrl,
+            extension: 'webm',
+            title: recordingTitle,
+            chapters: safeChapters,
+            duration: Math.round(elapsed)
+          });
+          savedResult = response;
+          showSavedResult(modal, response, dataUrl, elapsed, 'video', blob.size);
+          toast('Recording saved', { type: 'success', detail: response.filePath || '' });
+        }
       }
     } catch (error) {
       toast(error.message || 'Could not save recording', { type: 'error' });
@@ -1792,6 +1958,7 @@ export async function openRecorder(ctx, initialMode = 'video') {
       pauseBtn.disabled = false;
       stopBtn.innerHTML = `${icon('stop', 15)} Stop & save`;
     } finally {
+      if (diskSession) await discardDiskSession();
       finishing = false;
       clipBuffer = null;
       clipSaving = false;
@@ -1848,23 +2015,24 @@ export async function openRecorder(ctx, initialMode = 'video') {
     }
   }
 
-  function showSavedResult(modalEntry, response, dataUrl, elapsed, kind, bytes = 0) {
+  function showSavedResult(modalEntry, response, dataUrl, elapsed, kind, bytes = 0, localUrl = '') {
     const isGif = kind === 'GIF';
+    const previewSrc = dataUrl || localUrl;
     const body = modalEntry.modal.querySelector('.modal-body');
     modalEntry.modal.querySelector('.modal-title').textContent = isGif ? 'GIF ready' : 'Recording saved';
-    modalEntry.modal.querySelector('.modal-sub').textContent = `${formatDuration(elapsed).slice(0, 5)} · ${isGif ? 'Animated GIF' : 'WebM video'}${bytes ? ` · ${formatBytes(bytes)}` : ''}`;
+    modalEntry.modal.querySelector('.modal-sub').textContent = `${formatDurationShort(elapsed)} · ${isGif ? 'Animated GIF' : 'WebM video'}${bytes ? ` · ${formatBytes(bytes)}` : ''}`;
     const savedChapters = Array.isArray(response?.chapters) ? response.chapters : chapters;
     body.innerHTML = `
       <div class="recording-result">
         <div class="recording-result-preview">
-          ${dataUrl ? (isGif ? `<img src="${dataUrl}" alt="GIF recording">` : `<video src="${dataUrl}" autoplay loop muted playsinline></video>`) : `<div class="video-file-icon">${icon('video', 30)}<span>WEBM</span></div>`}
+          ${previewSrc ? (isGif ? `<img src="${previewSrc}" alt="GIF recording">` : `<video src="${previewSrc}" autoplay loop muted playsinline></video>`) : `<div class="video-file-icon">${icon('video', 30)}<span>WEBM</span></div>`}
           <span class="recording-result-badge">${icon(isGif ? 'gif' : 'video', 12)} ${isGif ? 'GIF' : 'Video'}</span>
         </div>
         <div class="recording-result-copy">
           <h3>${isGif ? 'Your GIF is ready to share' : 'Your recording is safe'}</h3>
-          <p>${isGif ? 'The GIF was added to your SnapX library. Open it in the editor, copy it, or share it anywhere.' : 'SnapX wrote the WebM file straight to your Videos folder. No cloud upload, no waiting.'}</p>
+          <p>${isGif ? 'The GIF was added to your SnapX library. Open it in the editor, copy it, or share it anywhere.' : 'SnapX streamed the WebM file straight to your Videos folder. No cloud upload, no waiting.'}</p>
           <div class="recording-result-meta">
-            <span><b>Duration</b>${formatDuration(elapsed).slice(0, 5)}</span>
+            <span><b>Duration</b>${formatDurationShort(elapsed)}</span>
             <span><b>Storage</b>${isGif ? 'Library' : 'Videos folder'}</span>
             <span><b>Privacy</b>Local only</span>
             ${savedChapters.length ? `<span><b>Chapters</b>${savedChapters.length}</span>` : ''}
@@ -1924,6 +2092,7 @@ export async function openRecorder(ctx, initialMode = 'video') {
   }
 
   setMode(mode);
+  refreshDiskSpace();
   updateMicStatus();
   updateSystemStatus();
   updateAudioSummary();

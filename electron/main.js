@@ -18,6 +18,7 @@ const {
   safeStorage,
   session,
   systemPreferences,
+  powerSaveBlocker,
   Notification
 } = require('electron');
 const path = require('node:path');
@@ -99,6 +100,8 @@ let overlaySession = null;
 let recordingDisplayId = null;
 let clipBufferActive = false;
 let autoClipActive = false;
+const activeRecordingSessions = new Map();
+let recordingPowerBlockerId = null;
 let inputHookActive = false;
 let inputHookStarted = false;
 let inputHookListenersReady = false;
@@ -1903,6 +1906,200 @@ async function saveClipRecording({ bytes, extension = 'webm', title = 'SnapX cli
   return writeRecordingFile(buffer, { extension, title, chapters: [], duration, kind: 'clip' });
 }
 
+function sanitizeRecordingChapters(chapters) {
+  return Array.isArray(chapters)
+    ? chapters
+      .map((chapter) => ({
+        t: Math.max(0, Math.round(Number(chapter?.t) || 0)),
+        label: String(chapter?.label || '').trim().slice(0, 80)
+      }))
+      .filter((chapter) => chapter.label)
+      .slice(0, 200)
+    : [];
+}
+
+function buildRecordingName(prefix = 'snapx', extension = 'webm') {
+  const ext = String(extension || 'webm').replace(/[^a-z0-9]/gi, '').toLowerCase() || 'webm';
+  const safePrefix = String(prefix || 'snapx').replace(/[^a-z0-9-]/gi, '').toLowerCase() || 'snapx';
+  const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
+  let fileName = `${safePrefix}-${stamp}.${ext}`;
+  let suffix = 1;
+  while (fs.existsSync(path.join(recordingsDir, fileName))) {
+    fileName = `${safePrefix}-${stamp}-${suffix}.${ext}`;
+    suffix += 1;
+  }
+  return { fileName, filePath: path.join(recordingsDir, fileName) };
+}
+
+async function writeRecordingChapters(filePath, fileName, title, duration, chapters) {
+  if (!chapters.length) return null;
+  const chaptersPath = filePath.replace(/\.[^.]+$/, '.chapters.json');
+  await fsp.writeFile(chaptersPath, JSON.stringify({
+    file: fileName,
+    title,
+    duration: Math.max(0, Math.round(Number(duration) || 0)),
+    chapters
+  }, null, 2), 'utf8');
+  return chaptersPath;
+}
+
+function notifySavedRecording({ fileName, filePath, chapters, kind = 'recording' }) {
+  if (!Notification.isSupported() || !settings.behavior?.notify) return;
+  const notification = new Notification({
+    title: kind === 'clip' ? 'Clip saved' : 'Recording saved',
+    body: `SnapX Pro saved ${fileName} to Videos${chapters.length ? ` with ${chapters.length} chapters` : ''}.`
+  });
+  notification.on('click', () => shell.showItemInFolder(filePath));
+  notification.show();
+}
+
+async function writeAll(handle, buffer) {
+  let offset = 0;
+  while (offset < buffer.length) {
+    const { bytesWritten } = await handle.write(buffer, offset, buffer.length - offset, null);
+    if (!bytesWritten) throw new Error('Could not write recording data to disk.');
+    offset += bytesWritten;
+  }
+}
+
+async function startRecordingFile({ title = 'Screen recording', prefix = 'snapx', extension = 'webm' } = {}) {
+  const { fileName, filePath } = buildRecordingName(prefix, extension);
+  const handle = await fsp.open(filePath, 'wx');
+  const id = crypto.randomUUID();
+  activeRecordingSessions.set(id, {
+    id,
+    filePath,
+    fileName,
+    title: String(title || 'Screen recording').trim().slice(0, 120) || 'Screen recording',
+    handle,
+    bytes: 0,
+    error: null,
+    closed: false,
+    chain: Promise.resolve()
+  });
+  return { id, fileName, filePath };
+}
+
+function appendRecordingChunk(sessionId, bytes) {
+  const session = activeRecordingSessions.get(String(sessionId || ''));
+  if (!session || session.closed) return Promise.reject(new Error('Recording session is not active.'));
+  if (session.error) return Promise.reject(session.error);
+  let buffer;
+  try {
+    buffer = Buffer.from(bytes || []);
+  } catch {
+    return Promise.reject(new Error('Invalid recording data.'));
+  }
+  if (!buffer.length) return Promise.resolve({ bytes: session.bytes });
+  if (buffer.length > 128 * 1024 * 1024) return Promise.reject(new Error('Recording chunk is too large.'));
+  session.chain = session.chain.then(async () => {
+    if (session.error) throw session.error;
+    await writeAll(session.handle, buffer);
+    session.bytes += buffer.length;
+  }).catch((error) => {
+    session.error = session.error || error;
+    throw error;
+  });
+  return session.chain.then(() => ({ bytes: session.bytes }));
+}
+
+async function finishRecordingFile(sessionId, { title = '', chapters = [], duration = 0, notify = true } = {}) {
+  const session = activeRecordingSessions.get(String(sessionId || ''));
+  if (!session) throw new Error('Recording session is no longer active.');
+  activeRecordingSessions.delete(session.id);
+  let writeError = session.error;
+  await session.chain.catch((error) => { writeError = writeError || error; });
+  session.closed = true;
+  try {
+    await session.handle.close();
+  } catch (error) {
+    writeError = writeError || error;
+  }
+  if (!session.bytes) {
+    await fsp.rm(session.filePath, { force: true }).catch(() => {});
+    throw writeError || new Error('The recording was empty.');
+  }
+  const safeChapters = sanitizeRecordingChapters(chapters);
+  const safeTitle = String(title || session.title).trim().slice(0, 120) || session.title;
+  let chaptersPath = null;
+  try {
+    chaptersPath = await writeRecordingChapters(session.filePath, session.fileName, safeTitle, duration, safeChapters);
+  } catch (error) {
+    writeError = writeError || error;
+  }
+  if (notify !== false) {
+    try {
+      notifySavedRecording({ fileName: session.fileName, filePath: session.filePath, chapters: safeChapters });
+    } catch {
+      /* notifications are optional */
+    }
+  }
+  return {
+    filePath: session.filePath,
+    fileName: session.fileName,
+    chaptersPath,
+    chapters: safeChapters,
+    kind: 'video',
+    bytes: session.bytes,
+    partial: Boolean(writeError)
+  };
+}
+
+async function abortRecordingFile(sessionId) {
+  const session = activeRecordingSessions.get(String(sessionId || ''));
+  if (!session) return false;
+  activeRecordingSessions.delete(session.id);
+  session.closed = true;
+  await session.chain.catch(() => {});
+  await session.handle.close().catch(() => {});
+  await fsp.rm(session.filePath, { force: true }).catch(() => {});
+  return true;
+}
+
+function closeActiveRecordingSessions() {
+  for (const session of activeRecordingSessions.values()) {
+    session.closed = true;
+    try {
+      fs.closeSync(session.handle.fd);
+    } catch {
+      /* already closed */
+    }
+  }
+  activeRecordingSessions.clear();
+}
+
+async function getRecordingDiskSpace() {
+  try {
+    const stats = await fsp.statfs(recordingsDir);
+    return {
+      free: Number(stats.bavail) * Number(stats.bsize),
+      total: Number(stats.blocks) * Number(stats.bsize)
+    };
+  } catch {
+    return null;
+  }
+}
+
+function setRecordingAwake(active) {
+  if (active) {
+    if (recordingPowerBlockerId === null) {
+      try {
+        recordingPowerBlockerId = powerSaveBlocker.start('prevent-display-sleep');
+      } catch {
+        recordingPowerBlockerId = null;
+      }
+    }
+  } else if (recordingPowerBlockerId !== null) {
+    try {
+      powerSaveBlocker.stop(recordingPowerBlockerId);
+    } catch {
+      /* ignore */
+    }
+    recordingPowerBlockerId = null;
+  }
+  return recordingPowerBlockerId !== null;
+}
+
 function decorateAutoClip(item) {
   const thumbPath = item.thumbName ? path.join(autoclipThumbsDir, item.thumbName) : '';
   return {
@@ -3394,6 +3591,12 @@ function setupIpc() {
   });
   ipcMain.handle('recording:save', (_event, payload) => saveRecording(payload));
   ipcMain.handle('recording:save-clip', (_event, payload) => saveClipRecording(payload || {}));
+  ipcMain.handle('recording:start-file', (_event, payload) => startRecordingFile(payload || {}));
+  ipcMain.handle('recording:append-chunk', (_event, sessionId, bytes) => appendRecordingChunk(sessionId, bytes));
+  ipcMain.handle('recording:finish-file', (_event, sessionId, payload) => finishRecordingFile(sessionId, payload || {}));
+  ipcMain.handle('recording:abort-file', (_event, sessionId) => abortRecordingFile(sessionId));
+  ipcMain.handle('recording:disk-space', () => getRecordingDiskSpace());
+  ipcMain.handle('recording:set-awake', (_event, active) => setRecordingAwake(Boolean(active)));
   ipcMain.handle('recording:set-clip-active', (_event, active) => {
     clipBufferActive = Boolean(active);
     return clipBufferActive;
@@ -3703,6 +3906,8 @@ app.on('before-quit', () => {
     sensitiveClipboardTimer = null;
   }
   stopInputHook();
+  setRecordingAwake(false);
+  closeActiveRecordingSessions();
   if (updateCheckTimer) clearInterval(updateCheckTimer);
   if (updateStartupTimer) clearTimeout(updateStartupTimer);
   globalShortcut.unregisterAll();

@@ -1684,6 +1684,7 @@ html[data-acrylic='false'] .card {
 .recorder-summary div { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 8.5px; }
 .recorder-summary span { color: var(--muted); }
 .recorder-summary b { font-weight: 600; color: var(--text-soft); }
+.recorder-summary b.warn { color: var(--warn); }
 .recorder-actions { display: flex; flex-direction: column; gap: 7px; margin-top: auto; position: sticky; bottom: 0; z-index: 5; padding: 11px 0 7px; border-top: 1px solid var(--stroke); background: linear-gradient(to top, #070b14 0%, #111623 100%); box-shadow: 0 -10px 24px rgba(3, 5, 10, .35); }
 .recorder-form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .recorder-toggle {
