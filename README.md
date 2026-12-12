@@ -11,7 +11,8 @@
   Built with Electron, vanilla ES modules, and a glass-and-gold interface that feels at home next to Discord, Windows 11, and macOS.
 </p>
 
-<p align="center"><b>New in 1.6.0</b> — long-form recording: video streams to disk as it is captured, so sessions can run for hours without a memory ceiling.<br>
+<p align="center"><b>New in 1.6.1</b> — smoother AutoClip: 720p motion capture and a lighter rolling-buffer prune keep saved highlights at a steady 30 fps.<br>
+<b>1.6.0</b> — long-form recording: video streams to disk as it is captured, so sessions can run for hours without a memory ceiling.<br>
 <b>1.5.0</b> — AutoClip: a local rolling gameplay buffer that detects highlights and saves them automatically.<br>
 <b>1.4.1</b> — local AI for Ollama and LM Studio, plus capture-reliability fixes.<br>
 <b>1.4.0</b> — an encrypted, local-only Password Vault and a path-validated File Manager for your SnapX library, recordings, and everyday folders.<br>

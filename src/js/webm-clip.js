@@ -228,6 +228,62 @@ function parseWebm(bytes) {
   return { segment, info, tracks, firstCluster, clusters, timecodeScale };
 }
 
+// Cluster-only scan for the live buffer. Pruning only needs cluster offsets and
+// timestamps, so skip building a block object for every frame.
+function parseClusterIndex(bytes) {
+  const top = parseElements(bytes, 0, bytes.length);
+  const segment = top.find((element) => element.id === ID.SEGMENT);
+  if (!segment) throw new Error('This recording is not a valid WebM file.');
+  const segmentChildren = parseElements(bytes, segment.dataStart, segment.dataEnd);
+  const info = segmentChildren.find((element) => element.id === ID.INFO);
+  const firstCluster = segmentChildren.find((element) => element.id === ID.CLUSTER);
+  if (!firstCluster) throw new Error('The recording has not started yet.');
+  const timecodeScale = parseTimecodeScale(bytes, info);
+  const clusters = [];
+  let pos = firstCluster.offset;
+  while (pos < bytes.length) {
+    let clusterId;
+    let clusterSize;
+    try {
+      clusterId = readId(bytes, pos);
+      if (clusterId.id !== ID.CLUSTER) break;
+      clusterSize = readVint(bytes, pos + clusterId.length);
+    } catch {
+      break;
+    }
+    const dataStart = pos + clusterId.length + clusterSize.length;
+    const dataEnd = clusterSize.unknown ? bytes.length : dataStart + clusterSize.value;
+    if (dataEnd > bytes.length) break;
+    let timecode = 0;
+    let cursor = dataStart;
+    while (cursor < dataEnd) {
+      let childId;
+      let childSize;
+      try {
+        childId = readId(bytes, cursor);
+        if (childId.id === ID.CLUSTER) break;
+        childSize = readVint(bytes, cursor + childId.length);
+      } catch {
+        break;
+      }
+      if (childSize.unknown) break;
+      const childData = cursor + childId.length + childSize.length;
+      const childEnd = childData + childSize.value;
+      if (childEnd > dataEnd) break;
+      if (childId.id === ID.TIMECODE) timecode = readUint(bytes, childData, childEnd);
+      cursor = childEnd;
+    }
+    clusters.push({ offset: pos, timecode });
+    if (clusterSize.unknown) {
+      if (cursor <= pos) break;
+      pos = cursor;
+    } else {
+      pos = dataEnd;
+    }
+  }
+  return { segment, info, firstCluster, clusters, timecodeScale };
+}
+
 function writeVint(value) {
   let size = 1;
   while (value >= 2 ** (7 * size) - 1) size += 1;
@@ -408,7 +464,7 @@ export class WebmClipBuffer {
       const sincePrune = nowMs() - this.lastPrune;
       const oldEnough = nowMs() - this.startedAt > (this.maxSeconds + 6) * 1000;
       const overCap = this.totalBytes > this.maxBytes;
-      if (overCap || (oldEnough && sincePrune > 5000 && this.totalBytes > 2_000_000)) {
+      if (overCap || (oldEnough && sincePrune > 10000 && this.totalBytes > 2_000_000)) {
         await this.prune();
       }
     }).catch(() => {});
@@ -434,14 +490,13 @@ export class WebmClipBuffer {
     this.lastPrune = nowMs();
     let parsed;
     try {
-      parsed = parseWebm(bytes);
+      parsed = parseClusterIndex(bytes);
     } catch {
       return;
     }
+    if (!parsed.clusters.length) return;
     const tickMs = parsed.timecodeScale / 1_000_000;
-    const blocks = parsed.clusters.flatMap((cluster) => cluster.blocks);
-    if (!blocks.length) return;
-    const lastTime = Math.max(...blocks.map((block) => block.time));
+    const lastTime = parsed.clusters[parsed.clusters.length - 1].timecode;
     const keepTicks = ((this.maxSeconds + 6) * 1000) / tickMs;
     const cutoff = lastTime - keepTicks;
     if (cutoff <= 0) return;

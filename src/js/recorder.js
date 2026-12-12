@@ -202,11 +202,11 @@ export async function openRecorder(ctx, initialMode = 'video') {
     ['12', '12 fps · Balanced'],
     ['10', '10 fps · Small file']
   ];
-  const VIDEO_BITRATES = { high: 12_000_000, balanced: 7_000_000, small: 3_500_000, auto: 8_000_000 };
+  const VIDEO_BITRATES = { high: 12_000_000, balanced: 7_000_000, small: 3_500_000, auto: 4_000_000 };
   const GIF_WIDTHS = { large: 1080, medium: 760, small: 480 };
   const GIF_COLORS = { large: 256, medium: 128, small: 64 };
   const VIDEO_QUALITY_LABELS = { high: 'High · 12 Mbps', balanced: 'Balanced · 7 Mbps', small: 'Compact · 3.5 Mbps' };
-  const AUTO_QUALITY_LABELS = { auto: 'AutoClip · 8 Mbps', small: 'Compact · 3.5 Mbps' };
+  const AUTO_QUALITY_LABELS = { auto: 'AutoClip · 720p · 4 Mbps', small: 'Compact · 720p · 3.5 Mbps' };
   const GIF_QUALITY_LABELS = { large: 'Large · 1080 px', medium: 'Medium · 760 px', small: 'Small · 480 px' };
   const shortcutKeys = (name, fallback) => String(state.settings?.shortcuts?.[name] || fallback)
     .split('+')
@@ -413,7 +413,7 @@ export async function openRecorder(ctx, initialMode = 'video') {
             <input class="input" data-auto-custom placeholder="Custom event label (optional)" maxlength="48" autocomplete="off">
             <input class="input" data-auto-game placeholder="Game or session label" maxlength="60" autocomplete="off" value="${escapeHtml(autoSettings.game)}">
             <div class="recorder-auto-feed" data-auto-feed><span class="recorder-empty">No events yet</span></div>
-            <div class="recorder-clip-hint">${icon('keyboard', 11)} ${autoMarkKeys} mark highlight · local signal detection only.</div>
+            <div class="recorder-clip-hint">${icon('keyboard', 11)} ${autoMarkKeys} mark highlight · 720p motion capture · local detection only.</div>
           </div>
 
           <div class="recorder-summary">
@@ -858,7 +858,7 @@ export async function openRecorder(ctx, initialMode = 'video') {
     fillSelect(qualitySelect, gif
       ? [['large', 'Large · 1080 px'], ['medium', 'Medium · 760 px'], ['small', 'Small · 480 px']]
       : replay
-        ? [['auto', 'AutoClip · 8 Mbps'], ['small', 'Compact · 3.5 Mbps']]
+        ? [['auto', 'AutoClip · 720p · 4 Mbps'], ['small', 'Compact · 720p · 3.5 Mbps']]
         : [['high', 'High · 12 Mbps'], ['balanced', 'Balanced · 7 Mbps'], ['small', 'Compact · 3.5 Mbps']],
     gif ? 'medium' : replay ? 'auto' : 'high');
     qualityLabelEl.textContent = gif
@@ -931,7 +931,7 @@ export async function openRecorder(ctx, initialMode = 'video') {
     modal.modal.querySelectorAll('[data-recorder-mode] button').forEach((button) => button.classList.toggle('active', button.dataset.mode === mode));
     formatEl.textContent = mode === 'gif'
       ? 'Animated GIF'
-      : mode === 'replay' ? 'WebM · VP9 · replay' : mode === 'auto' ? 'WebM · VP9 · AutoClip' : 'WebM · VP9';
+      : mode === 'replay' ? 'WebM · VP9 · replay' : mode === 'auto' ? 'WebM · VP9 · AutoClip 720p' : 'WebM · VP9';
     applyModeOptions();
     updateMicStatus();
     updateSystemStatus();
@@ -1617,21 +1617,32 @@ export async function openRecorder(ctx, initialMode = 'video') {
         ? Math.max(10, Math.min(30, Number(fpsSelect.value) || 30))
         : Math.max(10, Math.min(120, Number(fpsSelect.value) || 60));
     const wantsSystemAudio = mode !== 'gif' && systemPreferred;
+    const captureVideo = { frameRate: { ideal: fps, max: fps } };
+    if (mode === 'auto') {
+      // Native 1080p high-motion gameplay can starve the VP9 encoder and bake
+      // frame gaps into saved highlights, so give AutoClip a 720p motion budget.
+      captureVideo.width = { max: 1280 };
+      captureVideo.height = { max: 720 };
+    }
     try {
       await window.snapx.recordings.setSource(Number(displayId));
       displayInfo = await window.snapx.recordings.displayInfo().catch(() => null);
       try {
         stream = await navigator.mediaDevices.getDisplayMedia({
-          video: { frameRate: { ideal: fps, max: fps } },
+          video: captureVideo,
           audio: wantsSystemAudio
         });
       } catch (error) {
         if (!wantsSystemAudio) throw error;
         toast('System audio is unavailable for this display', { type: 'info', detail: 'Recording continues without system audio.' });
         stream = await navigator.mediaDevices.getDisplayMedia({
-          video: { frameRate: { ideal: fps, max: fps } },
+          video: captureVideo,
           audio: false
         });
+      }
+      const captureTrack = stream.getVideoTracks()[0];
+      if (mode === 'auto' && captureTrack && 'contentHint' in captureTrack) {
+        captureTrack.contentHint = 'motion';
       }
       videoEl.srcObject = stream;
       await videoEl.play().catch(() => {});
@@ -1703,7 +1714,7 @@ export async function openRecorder(ctx, initialMode = 'video') {
         recordStream = new MediaStream([videoTrack, ...audioTracks]);
         const qualityBitrate = VIDEO_BITRATES[quality] || VIDEO_BITRATES.high;
         const bitrate = mode === 'auto'
-          ? Math.min(8_000_000, qualityBitrate)
+          ? Math.min(4_000_000, qualityBitrate)
           : Math.min(24_000_000, Math.round(qualityBitrate * (fps >= 120 ? 1.6 : 1)));
         if (mode === 'video') {
           const space = await refreshDiskSpace();
@@ -1744,7 +1755,7 @@ export async function openRecorder(ctx, initialMode = 'video') {
         const audioParts = [];
         if (micStream) audioParts.push('mic');
         if (stream.getAudioTracks().length) audioParts.push('system');
-        formatEl.textContent = `WebM · VP9${audioParts.length ? ' + audio' : ''}${mode === 'replay' ? ' · replay' : mode === 'auto' ? ' · AutoClip' : ''}`;
+        formatEl.textContent = `WebM · VP9${audioParts.length ? ' + audio' : ''}${mode === 'replay' ? ' · replay' : mode === 'auto' ? ' · AutoClip 720p' : ''}`;
         audioEl.textContent = audioParts.length ? audioParts.map((part) => part === 'mic' ? 'Microphone' : 'System').join(' + ') : 'No audio';
         if (mode === 'auto') {
           autoSystemDetector = new AudioEventDetector({ sensitivity: autoSettings.sensitivity, kind: 'audio', cooldownMs: 7000 });
