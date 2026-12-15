@@ -11,7 +11,10 @@
   Built with Electron, vanilla ES modules, and a glass-and-gold interface that feels at home next to Discord, Windows 11, and macOS.
 </p>
 
-<p align="center"><b>New in 1.6.1</b> — smoother AutoClip: 720p motion capture and a lighter rolling-buffer prune keep saved highlights at a steady 30 fps.<br>
+<p align="center"><b>New in 1.8.0</b> — credential pages: open any saved login to see its website, username, password, notes, created date and last-used date, with large Copy buttons and quick edit/remove actions.<br>
+<b>1.7.1</b> — Password Keeper: a clearer home for your encrypted logins, with a Gaming category, PS5/Steam/Xbox quick-add presets, and shortcuts across the workspace.<br>
+<b>1.7.0</b> — a standalone password generator with adjustable length, character sets, look-alike exclusion, live entropy, and one-click copy.<br>
+<b>1.6.1</b> — smoother AutoClip: 720p motion capture and a lighter rolling-buffer prune keep saved highlights at a steady 30 fps.<br>
 <b>1.6.0</b> — long-form recording: video streams to disk as it is captured, so sessions can run for hours without a memory ceiling.<br>
 <b>1.5.0</b> — AutoClip: a local rolling gameplay buffer that detects highlights and saves them automatically.<br>
 <b>1.4.1</b> — local AI for Ollama and LM Studio, plus capture-reliability fixes.<br>
@@ -29,10 +32,11 @@ Snipping Tool gets the rectangle. SnapX Pro gets the whole workflow: capture, an
 - **Edit like a pro** — crop, pen, arrows, shapes, highlights, text, blur, pixelate, magnifier, color picker, layers, undo history, watermarks, and 25%–5000% zoom.
 - **Measure and sample** — a full-screen ruler with native pixel dimensions, diagonal and area, plus a system-wide color picker that copies HEX, RGB, or HSL.
 - **Generate QR codes** — turn links, text, Wi-Fi credentials, and email addresses into high-contrast PNG codes without leaving the app.
+- **Generate strong passwords** — pick a length and character sets, skip look-alike characters, check live entropy, and copy a password generated locally with the Web Crypto API.
 - **AI when you want it** — on-device color extraction, 2× upscaling, and QR scanning work with no key. Connect an OpenAI key or point SnapX at a local Ollama/LM Studio server for OCR, summaries, code detection, sensitive-region detection, and removal planning.
 - **Never miss the moment** — AutoClip keeps a 30-second to 5-minute gameplay buffer in memory, detects audio spikes and loud reactions, saves the before/after window, and rates every highlight in a local clip library.
 - **A library, not a folder** — instant search, favorites, tags, smart collections, timeline views, previews, drag-and-drop import, and local storage in your Pictures folder.
-- **Keep passwords off the cloud** — an AES-256-GCM vault with scrypt key derivation, a built-in generator, health checks, 5-minute auto-lock, and no recovery backdoor.
+- **Keep passwords off the cloud** — an AES-256-GCM password keeper with scrypt key derivation, gaming and everyday categories, quick-add presets, a built-in generator, health checks, 5-minute auto-lock, and no recovery backdoor.
 - **Manage files in place** — browse the SnapX library, recordings, Pictures, Videos, Downloads, Desktop, Documents, and any folder you pick; preview, rename, create folders, and move items to the Recycle Bin or Trash without leaving the app.
 - **Batch actions and version history** — multi-select captures to favorite, tag, export, or delete together, and roll any capture back through up to 20 archived versions.
 - **Pin to screen** — float any capture above other apps, drag it anywhere, then copy, save, or close it from the hover toolbar.
@@ -120,6 +124,7 @@ Open **Capture Studio → Pro tools** or press `Ctrl/Cmd + K` and search for any
 - **Screen ruler** — drag over any part of the screen to measure width, height, diagonal, area, and position at native pixel resolution. The full measurement is copied to your clipboard automatically.
 - **Color picker** — hover the frozen desktop frame to sample any pixel, then click to copy its HEX value. RGB, HSL, and a recent-colors palette are available in the result card.
 - **QR generator** — link, Wi-Fi, email, and plain-text templates with adjustable size, error correction, and colors. Download the PNG, copy it to the clipboard, or save it straight to the library. All codes are generated locally.
+- **Password generator** — choose 8–64 characters, enable uppercase, numbers, and symbols, exclude look-alike characters, and watch the live entropy meter. Copy a password generated locally with the Web Crypto API, or regenerate instantly. Preferences are remembered on device; the password itself is never saved.
 
 The ruler and picker reuse the capture overlay, so they work across every monitor without a separate window or permission prompt.
 
@@ -168,15 +173,18 @@ API keys are stored with Electron `safeStorage` and never exposed to the rendere
 
 Sample captures ship with the app so the gallery never looks empty. Every sample card and preview is labeled **Sample capture**, and samples stay read-only in batch actions.
 
-## Password Vault
+## Password Keeper
 
-The **Password Vault** tab is a local password manager built around an encrypted file, not a cloud account or an OS keychain entry:
+The **Password Keeper** tab is a local password manager built around an encrypted file, not a cloud account or an OS keychain entry:
 
 - Credentials are encrypted with **AES-256-GCM** and a key derived from your master password with **scrypt** (`N=32768`, `r=8`, `p=1`); the salt is generated when the vault is created or its master password is changed, and a fresh initialization vector is used for every save
 - The master password is never stored, logged, or sent anywhere. There is no recovery key, reset email, or vendor backdoor — losing the master password means losing the vault contents
 - The derived key is wiped from memory after **5 minutes idle**, when you lock the vault, when the window closes, or when the app quits
-- Search and filter by category or favorites, copy usernames, reveal or copy passwords, and open saved websites
-- Generate strong passwords locally with the Web Crypto API and check vault health for weak, reused, or unstarred credentials
+- Search and filter by category or favorites - including a **Gaming** category for PlayStation, Xbox, Steam, and other game accounts - copy usernames, reveal or copy passwords, and open saved websites
+- Click any credential to open its **full page** with the website address, username, password, notes, strength, created date, and last-used date, plus large Copy buttons for each field
+- **Last used** updates automatically whenever you copy a username or password or open the saved website
+- Start from a **PS5, Steam, Xbox, email, or banking quick-add preset** and SnapX fills in the title, category, and website for you
+- Generate strong passwords locally with the Web Crypto API - from inside the vault or from **Pro tools** - and check vault health for weak, reused, or unstarred credentials
 - Change the master password from **Vault settings**; SnapX re-encrypts the existing vault with a new salt and key
 - **Reset vault** is intentionally destructive: it removes the encrypted vault file only after you type `DELETE`
 - Passwords copied through the secure clipboard channel are cleared after 45 seconds if the clipboard still contains that password
@@ -301,13 +309,14 @@ src/
   index.html       App shell, CSP, titlebar, sidebar, overlays
   pin.html         Floating pinned capture window
   styles.css       Design system, themes, layouts, responsive rules
-  vault-files.css  Password Vault and File Manager layouts
+  vault-files.css  Password Keeper and File Manager layouts
   pin.css          Pinned capture styling
   js/
     app.js         Boot, routing, command palette, activity, drag/drop
     state.js       Normalized settings and capture state
     capture.js     Capture flows and result modals
-    tools.js       Screen ruler, color picker, and QR generator UI
+    tools.js       Screen ruler, color picker, QR generator, and password generator UI
+    password.js    Web Crypto password generation and entropy scoring
     versions.js    Per-capture version history
     recorder.js    WebM and GIF recording, audio mixer, overlays, chapters
     preview.js     Gallery preview modal

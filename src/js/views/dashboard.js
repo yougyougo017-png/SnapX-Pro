@@ -238,6 +238,15 @@ export function renderDashboard(ctx) {
             </div>
           </section>
 
+          <section class="keeper-card card">
+            <span class="keeper-icon">${icon('vault', 19)}</span>
+            <div class="keeper-copy">
+              <b>Password keeper</b>
+              <span>PS5, Steam, email and banking logins, encrypted on this device.</span>
+            </div>
+            <button class="btn btn-secondary btn-sm" data-nav="vault" type="button">${icon('key', 12)} Open</button>
+          </section>
+
           <section class="timeline-card card">
             <div class="timeline-head">
               <h3>Today</h3>

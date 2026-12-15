@@ -9,7 +9,7 @@ import {
 } from '../ui.js';
 import { state, captures } from '../state.js';
 import { CAPTURE_MODES, CAPTURE_DELAYS, FORMAT_OPTIONS } from '../data.js';
-import { openScreenRuler, openColorPicker, openQrGenerator } from '../tools.js';
+import { openScreenRuler, openColorPicker, openQrGenerator, openPasswordGenerator } from '../tools.js';
 
 const MODE_COPY = {
   region: 'Drag a precise rectangle anywhere on your screen.',
@@ -197,6 +197,16 @@ export async function renderCapture(ctx, root) {
                 <span><b>QR generator</b><small>Links, text, Wi-Fi and email</small></span>
                 ${icon('chevronRight', 12)}
               </button>
+              <button class="pro-tool-row" data-open-passwordgen type="button">
+                <span class="pro-tool-icon">${icon('key', 16)}</span>
+                <span><b>Password generator</b><small>Strong, unique and local</small></span>
+                ${icon('chevronRight', 12)}
+              </button>
+              <button class="pro-tool-row" data-open-vault type="button">
+                <span class="pro-tool-icon">${icon('vault', 16)}</span>
+                <span><b>Password keeper</b><small>Store logins in your encrypted vault</small></span>
+                ${icon('chevronRight', 12)}
+              </button>
             </div>
           </section>
 
@@ -273,6 +283,8 @@ export async function renderCapture(ctx, root) {
   root.querySelector('[data-open-ruler]')?.addEventListener('click', () => openScreenRuler());
   root.querySelector('[data-open-picker]')?.addEventListener('click', () => openColorPicker());
   root.querySelector('[data-open-qrgen]')?.addEventListener('click', () => openQrGenerator(ctx));
+  root.querySelector('[data-open-passwordgen]')?.addEventListener('click', () => openPasswordGenerator());
+  root.querySelector('[data-open-vault]')?.addEventListener('click', () => ctx.navigate('vault'));
 
   const launchCapture = () => {
     ctx.runCaptureMode(mode, { delay, displayId });

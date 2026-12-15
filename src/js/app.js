@@ -44,7 +44,7 @@ import {
 import { openPreview } from './preview.js';
 import { openShare } from './share.js';
 import { openRecorder } from './recorder.js';
-import { openScreenRuler, openColorPicker, openQrGenerator } from './tools.js';
+import { openScreenRuler, openColorPicker, openQrGenerator, openPasswordGenerator } from './tools.js';
 
 const ROUTES = {
   dashboard: renderDashboard,
@@ -68,7 +68,7 @@ const PAGE_LABELS = {
   ai: 'AI Studio',
   themes: 'Themes',
   settings: 'Settings',
-  vault: 'Password Vault',
+  vault: 'Password Keeper',
   files: 'File Manager'
 };
 
@@ -673,9 +673,11 @@ function openCommandPalette() {
       id: `nav-${item.id}`,
       group: 'Navigate',
       label: item.name,
-      hint: item.id === 'dashboard' ? 'Workspace overview' : item.id === 'gallery' ? 'Search every capture' : `Open ${item.name}`,
+      hint: item.id === 'dashboard' ? 'Workspace overview' : item.id === 'gallery' ? 'Search every capture' : item.id === 'vault' ? 'Save passwords safely on this device' : `Open ${item.name}`,
       icon: item.icon,
-      keywords: `go open page ${item.name}`,
+      keywords: item.id === 'vault'
+        ? 'go open page password keeper password manager vault store save passwords credentials login ps5 playstation steam xbox email bank gaming account'
+        : `go open page ${item.name}`,
       run: () => navigate(item.id)
     }))),
     { id: 'cap-region', group: 'Capture', label: 'Capture region', hint: acceleratorLabel(state.settings?.shortcuts?.region || ''), icon: 'rectangle', keywords: 'screenshot area drag rectangle', run: () => runCaptureMode('region') },
@@ -691,6 +693,7 @@ function openCommandPalette() {
     { id: 'tool-ruler', group: 'Tools', label: 'Screen ruler', hint: 'Measure native pixels', icon: 'ruler', keywords: 'measure size dimensions distance pixel ruler', run: () => openScreenRuler() },
     { id: 'tool-picker', group: 'Tools', label: 'Color picker', hint: 'Sample any pixel', icon: 'eyedropper', keywords: 'color hex rgb hsl eyedropper picker', run: () => openColorPicker() },
     { id: 'tool-qr', group: 'Tools', label: 'QR generator', hint: 'Links, text, Wi-Fi', icon: 'qr', keywords: 'qr code generate link wifi email', run: () => openQrGenerator(ctx) },
+    { id: 'tool-password', group: 'Tools', label: 'Password generator', hint: 'Strong, local passwords', icon: 'key', keywords: 'password generate secure random credentials passphrase', run: () => openPasswordGenerator() },
     { id: 'toolbar', group: 'Workspace', label: state.toolbarVisible ? 'Hide floating toolbar' : 'Show floating toolbar', hint: acceleratorLabel(state.settings?.shortcuts?.toolbar || ''), icon: 'panel', keywords: 'toolbar floating capture', run: () => toggleToolbar() },
     { id: 'new-capture', group: 'Workspace', label: 'New capture…', hint: 'Choose a mode', icon: 'capture', keywords: 'new screenshot capture', run: () => openQuickCapture() },
     { id: 'themes', group: 'Workspace', label: 'Change theme', hint: 'Appearance', icon: 'themes', keywords: 'theme color appearance', run: () => navigate('themes') },

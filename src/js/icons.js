@@ -101,6 +101,7 @@ const ICONS = {
   hardDrive: '<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 14h18M7 17h.01M11 17h.01"/>',
   database: '<ellipse cx="12" cy="5.5" rx="8" ry="3"/><path d="M4 5.5v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6M4 11.5v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/>',
   key: '<circle cx="8" cy="15" r="4"/><path d="m11 12 9-9M16 7l3 3M14 9l3 3"/>',
+  gamepad: '<path d="M7.5 8h9a4 4 0 0 1 3.9 4.9l-.8 3.2a2.7 2.7 0 0 1-4.8 1.1L13.4 15h-2.8l-2.2 2.2a2.7 2.7 0 0 1-4.8-1.1l-.8-3.2A4 4 0 0 1 7.5 8Z"/><path d="M8 11v2.6M6.7 12.3h2.6M15.5 11h.01M17.5 13h.01"/>',
   circleCheck: '<circle cx="12" cy="12" r="9"/><path d="m8 12 2.7 2.7L16 9"/>',
   alert: '<path d="M10.3 4.2 2.7 17.5A2 2 0 0 0 4.4 20h15.2a2 2 0 0 0 1.7-2.5L13.7 4.2a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4M12 16.5h.01"/>',
   spinner: '<path d="M21 12a9 9 0 1 1-6.2-8.6" opacity=".9"/>',

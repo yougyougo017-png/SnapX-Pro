@@ -1,7 +1,16 @@
 import { icon } from './icons.js';
+import {
+  DEFAULT_PASSWORD_OPTIONS,
+  PASSWORD_LENGTH_MAX,
+  PASSWORD_LENGTH_MIN,
+  generatePassword,
+  passwordStrength,
+  strengthTone
+} from './password.js';
 import { escapeHtml, openModal, toast, copyText, setBusy } from './ui.js';
 
 const RECENT_COLORS_KEY = 'snapx.recentColors';
+const PASSWORD_PREFS_KEY = 'snapx.passwordGenerator';
 
 function recentColors() {
   try {
@@ -334,5 +343,228 @@ export function openQrGenerator(ctx) {
   });
 
   setTimeout(() => textEl.focus(), 80);
+  return modal;
+}
+
+function readPasswordOptions() {
+  const fallback = { ...DEFAULT_PASSWORD_OPTIONS };
+  try {
+    const raw = JSON.parse(localStorage.getItem(PASSWORD_PREFS_KEY) || '{}');
+    if (!raw || typeof raw !== 'object') return fallback;
+    const length = Number(raw.length);
+    const options = {
+      length: Number.isFinite(length)
+        ? Math.max(PASSWORD_LENGTH_MIN, Math.min(PASSWORD_LENGTH_MAX, Math.round(length)))
+        : fallback.length,
+      lower: raw.lower !== false,
+      upper: raw.upper !== false,
+      numbers: raw.numbers !== false,
+      symbols: raw.symbols !== false,
+      avoidAmbiguous: raw.avoidAmbiguous !== false
+    };
+    if (!options.lower && !options.upper && !options.numbers && !options.symbols) options.lower = true;
+    return options;
+  } catch {
+    return fallback;
+  }
+}
+
+function writePasswordOptions(options) {
+  try {
+    localStorage.setItem(PASSWORD_PREFS_KEY, JSON.stringify({
+      length: options.length,
+      lower: options.lower,
+      upper: options.upper,
+      numbers: options.numbers,
+      symbols: options.symbols,
+      avoidAmbiguous: options.avoidAmbiguous
+    }));
+  } catch { /* ignore */ }
+}
+
+function passwordOptionMarkup(options, key, label, hint) {
+  return `
+    <button class="pw-option ${options[key] ? 'on' : ''}" data-pw-option="${key}" type="button" aria-pressed="${options[key]}">
+      <span class="pw-option-mark">${icon('check', 10)}</span>
+      <span><b>${label}</b><small>${hint}</small></span>
+    </button>
+  `;
+}
+
+export function openPasswordGenerator() {
+  const options = readPasswordOptions();
+  let current;
+  try {
+    current = generatePassword(options);
+  } catch (error) {
+    toast(error.message || 'Secure random generator unavailable', { type: 'error' });
+    return null;
+  }
+  let revealed = true;
+  let flashTimer = null;
+
+  const modal = openModal({
+    title: 'Password generator',
+    subtitle: 'Strong, unique passwords generated on this device with the Web Crypto API. Never stored or sent.',
+    size: 'md',
+    className: 'password-generator-modal',
+    onClose: () => clearTimeout(flashTimer),
+    content: `
+      <div class="pw-generator">
+        <div class="pw-hero">
+          <div class="pw-hero-top">
+            <span class="pw-local">${icon('shieldCheck', 12)} Local CSPRNG</span>
+            <span class="pw-strength-pill" data-pw-pill>Excellent</span>
+          </div>
+          <div class="pw-output-row">
+            <code class="pw-output" data-pw-output></code>
+            <button class="icon-btn pw-icon-btn" data-pw-reveal type="button" title="Hide password" aria-label="Hide password">${icon('eyeOff', 15)}</button>
+            <button class="icon-btn pw-icon-btn" data-pw-regenerate type="button" title="Generate another" aria-label="Generate another">${icon('rotate', 15)}</button>
+          </div>
+          <div class="pw-strength" data-pw-strength data-tone="great">
+            <div class="pw-strength-bars" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+            <div class="pw-strength-copy" aria-live="polite"><span><b data-pw-strength-label>Excellent</b> password</span><span><b data-pw-entropy>0</b> bits entropy</span></div>
+          </div>
+        </div>
+
+        <div class="pw-length">
+          <div class="pw-length-head">
+            <span class="field-label">Length</span>
+            <span class="pw-length-value"><b data-pw-length>${options.length}</b> characters</span>
+          </div>
+          <input class="pw-range" data-pw-length-input type="range" min="${PASSWORD_LENGTH_MIN}" max="${PASSWORD_LENGTH_MAX}" step="1" value="${options.length}" aria-label="Password length">
+          <div class="pw-range-scale"><span>${PASSWORD_LENGTH_MIN}</span><span>${PASSWORD_LENGTH_MAX}</span></div>
+        </div>
+
+        <div class="pw-options">
+          ${passwordOptionMarkup(options, 'lower', 'Lowercase', 'a–z')}
+          ${passwordOptionMarkup(options, 'upper', 'Uppercase', 'A–Z')}
+          ${passwordOptionMarkup(options, 'numbers', 'Numbers', '0–9')}
+          ${passwordOptionMarkup(options, 'symbols', 'Symbols', '!@#$…')}
+        </div>
+
+        <div class="pw-switch-row">
+          <div class="switch-copy"><b>Avoid look-alike characters</b><span>Skip I, l, 1, O, 0 and o for easier manual entry.</span></div>
+          <button class="toggle ${options.avoidAmbiguous ? 'on' : ''}" data-pw-ambiguous type="button" aria-label="Avoid look-alike characters" aria-pressed="${options.avoidAmbiguous}"></button>
+        </div>
+
+        <div class="modal-tool-note">${icon('lock', 11)} Generated in memory. Preferences stay on this device; the password itself is never stored.</div>
+      </div>
+    `,
+    footer: `
+      <button class="btn btn-secondary" data-pw-regenerate-foot type="button">${icon('rotate', 14)} Regenerate</button>
+      <span class="modal-foot-spacer"></span>
+      <button class="btn btn-primary" data-pw-copy type="button">${icon('copy', 14)} Copy password</button>
+    `
+  });
+
+  const output = modal.modal.querySelector('[data-pw-output]');
+  const strengthEl = modal.modal.querySelector('[data-pw-strength]');
+  const strengthLabel = modal.modal.querySelector('[data-pw-strength-label]');
+  const entropyLabel = modal.modal.querySelector('[data-pw-entropy]');
+  const pill = modal.modal.querySelector('[data-pw-pill]');
+  const bars = [...modal.modal.querySelectorAll('.pw-strength-bars i')];
+  const lengthInput = modal.modal.querySelector('[data-pw-length-input]');
+  const lengthLabel = modal.modal.querySelector('[data-pw-length]');
+  const revealButton = modal.modal.querySelector('[data-pw-reveal]');
+  const copyButton = modal.modal.querySelector('[data-pw-copy]');
+  const ambiguousToggle = modal.modal.querySelector('[data-pw-ambiguous]');
+
+  const paint = () => {
+    const strength = passwordStrength(current, { generated: true });
+    const tone = strengthTone(strength.score);
+    const masked = !revealed;
+
+    output.textContent = masked ? '•'.repeat(Math.min(current.length, 32)) : current;
+    output.classList.toggle('masked', masked);
+    output.classList.remove('flash');
+    void output.offsetWidth;
+    output.classList.add('flash');
+    clearTimeout(flashTimer);
+    flashTimer = setTimeout(() => output.classList.remove('flash'), 320);
+
+    strengthEl.dataset.tone = tone;
+    bars.forEach((bar, index) => bar.classList.toggle('on', index < strength.score));
+    strengthLabel.textContent = strength.label;
+    entropyLabel.textContent = String(strength.entropy);
+    pill.textContent = strength.label;
+    pill.dataset.tone = tone;
+
+    lengthLabel.textContent = String(options.length);
+    lengthInput.value = String(options.length);
+    const percent = ((options.length - PASSWORD_LENGTH_MIN) / (PASSWORD_LENGTH_MAX - PASSWORD_LENGTH_MIN)) * 100;
+    lengthInput.style.background = `linear-gradient(90deg, var(--accent) ${percent}%, rgba(255, 255, 255, .09) ${percent}%)`;
+  };
+
+  const paintReveal = () => {
+    revealButton.innerHTML = icon(revealed ? 'eyeOff' : 'eye', 15);
+    const label = revealed ? 'Hide password' : 'Show password';
+    revealButton.title = label;
+    revealButton.setAttribute('aria-label', label);
+  };
+
+  const regenerate = () => {
+    current = generatePassword(options);
+    paint();
+  };
+
+  const persist = () => writePasswordOptions(options);
+
+  lengthInput.addEventListener('input', () => {
+    options.length = Math.max(PASSWORD_LENGTH_MIN, Math.min(PASSWORD_LENGTH_MAX, Number(lengthInput.value) || DEFAULT_PASSWORD_OPTIONS.length));
+    persist();
+    regenerate();
+  });
+
+  modal.modal.querySelectorAll('[data-pw-option]').forEach((button) => {
+    button.addEventListener('click', () => {
+      const key = button.dataset.pwOption;
+      const next = !options[key];
+      if (!next && !['lower', 'upper', 'numbers', 'symbols'].some((name) => name !== key && options[name])) {
+        toast('Keep at least one character set enabled', { type: 'info' });
+        return;
+      }
+      options[key] = next;
+      button.classList.toggle('on', next);
+      button.setAttribute('aria-pressed', String(next));
+      persist();
+      regenerate();
+    });
+  });
+
+  ambiguousToggle.addEventListener('click', () => {
+    options.avoidAmbiguous = !options.avoidAmbiguous;
+    ambiguousToggle.classList.toggle('on', options.avoidAmbiguous);
+    ambiguousToggle.setAttribute('aria-pressed', String(options.avoidAmbiguous));
+    persist();
+    regenerate();
+  });
+
+  revealButton.addEventListener('click', () => {
+    revealed = !revealed;
+    paintReveal();
+    paint();
+  });
+
+  modal.modal.querySelectorAll('[data-pw-regenerate], [data-pw-regenerate-foot]').forEach((button) => {
+    button.addEventListener('click', regenerate);
+  });
+
+  copyButton.addEventListener('click', async () => {
+    setBusy(copyButton, true, 'Copying…');
+    try {
+      const copySecret = window.snapx?.clipboard?.secret || window.snapx?.clipboard?.text;
+      if (copySecret) await copySecret(current);
+      else await navigator.clipboard.writeText(current);
+      toast('Password copied', { type: 'success', detail: 'Clears from the clipboard in 45 seconds if unchanged.' });
+    } catch {
+      toast('Could not copy the password', { type: 'error' });
+    } finally {
+      setBusy(copyButton, false);
+    }
+  });
+
+  paintReveal();
+  paint();
   return modal;
 }

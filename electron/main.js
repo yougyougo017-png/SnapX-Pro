@@ -111,7 +111,7 @@ const VAULT_VERSION = 1;
 const VAULT_AAD = Buffer.from('SnapX-Pro-Vault-v1');
 const VAULT_AUTO_LOCK_MS = 5 * 60 * 1000;
 const VAULT_MAX_ENTRIES = 2000;
-const VAULT_CATEGORIES = new Set(['login', 'email', 'bank', 'social', 'work', 'other']);
+const VAULT_CATEGORIES = new Set(['login', 'email', 'bank', 'gaming', 'social', 'work', 'other']);
 const VAULT_SCRYPT = { N: 32768, r: 8, p: 1, maxmem: 128 * 1024 * 1024 };
 const vaultState = {
   key: null,
@@ -2753,7 +2753,8 @@ function normalizeVaultEntry(payload = {}, existing = null) {
     favorite,
     createdAt: existing?.createdAt || now,
     updatedAt: now,
-    passwordUpdatedAt: passwordChanged ? now : (existing.passwordUpdatedAt || existing.updatedAt || now)
+    passwordUpdatedAt: passwordChanged ? now : (existing.passwordUpdatedAt || existing.updatedAt || now),
+    lastUsedAt: existing?.lastUsedAt || null
   };
 }
 
@@ -2831,6 +2832,20 @@ async function deleteVaultEntry(id) {
   vaultState.data = nextData;
   scheduleVaultAutoLock();
   return true;
+}
+
+async function markVaultEntryUsed(id) {
+  const data = requireVaultSession();
+  const index = data.entries.findIndex((entry) => entry.id === id);
+  if (index < 0) throw new Error('That credential no longer exists.');
+  const now = new Date().toISOString();
+  const entries = data.entries.slice();
+  entries[index] = { ...entries[index], lastUsedAt: now };
+  const nextData = { ...data, entries };
+  await writeVaultEnvelope(encryptVaultData(nextData, vaultState.key, vaultState.salt));
+  vaultState.data = nextData;
+  scheduleVaultAutoLock();
+  return entries[index];
 }
 
 async function changeVaultMasterPassword(currentPassword, nextPassword) {
@@ -3317,6 +3332,7 @@ function setupIpc() {
   });
   ipcMain.handle('vault:save', async (_event, payload) => saveVaultEntry(payload || {}));
   ipcMain.handle('vault:delete', async (_event, id) => deleteVaultEntry(String(id || '')));
+  ipcMain.handle('vault:mark-used', async (_event, id) => markVaultEntryUsed(String(id || '')));
   ipcMain.handle('vault:change-password', async (_event, currentPassword, nextPassword) => (
     changeVaultMasterPassword(currentPassword, nextPassword)
   ));

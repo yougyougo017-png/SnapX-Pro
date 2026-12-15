@@ -78,6 +78,7 @@ contextBridge.exposeInMainWorld('snapx', {
     list: () => ipcRenderer.invoke('vault:list'),
     save: (payload) => ipcRenderer.invoke('vault:save', payload),
     remove: (id) => ipcRenderer.invoke('vault:delete', id),
+    markUsed: (id) => ipcRenderer.invoke('vault:mark-used', id),
     changePassword: (currentPassword, nextPassword) => ipcRenderer.invoke('vault:change-password', currentPassword, nextPassword),
     reset: (confirmation) => ipcRenderer.invoke('vault:reset', confirmation),
     reveal: () => ipcRenderer.invoke('vault:reveal'),

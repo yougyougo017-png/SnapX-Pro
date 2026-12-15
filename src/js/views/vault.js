@@ -1,8 +1,11 @@
 import { icon } from '../icons.js';
+import { generatePassword, passwordStrength as strengthFor, strengthTone } from '../password.js';
+import { openPasswordGenerator } from '../tools.js';
 import {
   escapeHtml,
   errorText,
   formatBytes,
+  formatDate,
   timeAgo,
   toast,
   openModal,
@@ -15,9 +18,18 @@ const CATEGORIES = [
   { id: 'login', label: 'Logins', icon: 'key' },
   { id: 'email', label: 'Email', icon: 'send' },
   { id: 'bank', label: 'Banking', icon: 'database' },
+  { id: 'gaming', label: 'Gaming', icon: 'gamepad' },
   { id: 'social', label: 'Social', icon: 'globe' },
   { id: 'work', label: 'Work', icon: 'layout' },
   { id: 'other', label: 'Other', icon: 'file' }
+];
+
+const QUICK_TEMPLATES = [
+  { id: 'psn', label: 'PlayStation', title: 'PlayStation Network', category: 'gaming', url: 'https://account.sony.com', icon: 'gamepad' },
+  { id: 'steam', label: 'Steam', title: 'Steam', category: 'gaming', url: 'https://store.steampowered.com', icon: 'gamepad' },
+  { id: 'xbox', label: 'Xbox', title: 'Xbox', category: 'gaming', url: 'https://account.xbox.com', icon: 'gamepad' },
+  { id: 'email', label: 'Email', title: 'Email', category: 'email', url: '', icon: 'send' },
+  { id: 'bank', label: 'Banking', title: 'Bank', category: 'bank', url: '', icon: 'database' }
 ];
 
 const CATEGORY_MAP = Object.fromEntries(CATEGORIES.map((entry) => [entry.id, entry]));
@@ -31,71 +43,6 @@ const vaultUi = {
 
 function categoryFor(entry) {
   return CATEGORY_MAP[entry?.category] || CATEGORY_MAP.login;
-}
-
-function strengthFor(value) {
-  const password = String(value || '');
-  if (!password) return { score: 0, label: 'Not set', percent: 0, entropy: 0 };
-  let pool = 0;
-  if (/[a-z]/.test(password)) pool += 26;
-  if (/[A-Z]/.test(password)) pool += 26;
-  if (/\d/.test(password)) pool += 10;
-  if (/[^a-zA-Z0-9]/.test(password)) pool += 33;
-  const unique = new Set(password).size;
-  const effectiveLength = password.length + Math.max(0, unique - 4) * 0.7;
-  const entropy = Math.round(effectiveLength * Math.log2(Math.max(pool, 2)));
-  const score = entropy < 32 ? 1 : entropy < 52 ? 2 : entropy < 76 ? 3 : 4;
-  return {
-    score,
-    label: ['Not set', 'Weak', 'Fair', 'Strong', 'Excellent'][score],
-    percent: Math.min(100, Math.max(8, Math.round((entropy / 110) * 100))),
-    entropy
-  };
-}
-
-function strengthTone(score) {
-  if (score >= 4) return 'great';
-  if (score === 3) return 'strong';
-  if (score === 2) return 'fair';
-  if (score === 1) return 'weak';
-  return 'empty';
-}
-
-function randomInt(max) {
-  if (max <= 0) return 0;
-  const cryptoApi = window.crypto;
-  if (!cryptoApi?.getRandomValues) return Math.floor(Math.random() * max);
-  const limit = Math.floor(0xFFFFFFFF / max) * max;
-  const buffer = new Uint32Array(1);
-  do {
-    cryptoApi.getRandomValues(buffer);
-  } while (buffer[0] >= limit);
-  return buffer[0] % max;
-}
-
-function shuffled(value) {
-  const chars = value.split('');
-  for (let index = chars.length - 1; index > 0; index -= 1) {
-    const swap = randomInt(index + 1);
-    [chars[index], chars[swap]] = [chars[swap], chars[index]];
-  }
-  return chars.join('');
-}
-
-function generatePassword(options = {}) {
-  const length = Math.max(8, Math.min(64, Number(options.length) || 20));
-  const sets = [];
-  if (options.lower !== false) sets.push('abcdefghijklmnopqrstuvwxyz');
-  if (options.upper) sets.push('ABCDEFGHIJKLMNOPQRSTUVWXYZ');
-  if (options.numbers) sets.push('0123456789');
-  if (options.symbols) sets.push('!@#$%^&*()-_=+[]{};:,.?/');
-  if (!sets.length) sets.push('abcdefghijklmnopqrstuvwxyz');
-  const avoid = options.avoidAmbiguous ? /[Il1O0o]/g : null;
-  const cleaned = sets.map((set) => (avoid ? set.replace(avoid, '') : set)).filter(Boolean);
-  const pool = cleaned.join('');
-  const chars = cleaned.map((set) => set[randomInt(set.length)]);
-  while (chars.length < length) chars.push(pool[randomInt(pool.length)]);
-  return shuffled(chars.join('')).slice(0, length);
 }
 
 function normalizeUrl(value) {
@@ -120,9 +67,9 @@ function hostLabel(value) {
   }
 }
 
-function paintStrength(element, password) {
+function paintStrength(element, password, options = {}) {
   if (!element) return;
-  const strength = strengthFor(password);
+  const strength = strengthFor(password, options);
   const tone = strengthTone(strength.score);
   const bar = element.querySelector('i');
   const label = element.querySelector('[data-strength-label]');
@@ -160,7 +107,7 @@ function pageHeadMarkup(statusLabel = '') {
   return `
     <div class="page-head">
       <div class="page-head-copy">
-        <div class="eyebrow"><span class="eyebrow-dot"></span>Password vault<span class="line"></span>Local only</div>
+        <div class="eyebrow"><span class="eyebrow-dot"></span>Password keeper<span class="line"></span>Local only</div>
         <h1 class="page-title">Every password, <span class="grad">under lock and key.</span></h1>
         <p class="page-sub">AES-256-GCM encryption with a master password that never leaves this device. No cloud, no sync, no recovery backdoor.</p>
       </div>
@@ -173,7 +120,7 @@ function pageHeadMarkup(statusLabel = '') {
 
 async function resetVaultFlow(ctx, api) {
   const modal = openModal({
-    title: 'Reset the password vault?',
+    title: 'Reset the password keeper?',
     subtitle: 'This permanently deletes every credential in the vault. The encrypted vault file is removed from this device.',
     size: 'sm',
     content: `
@@ -202,7 +149,7 @@ async function resetVaultFlow(ctx, api) {
       await api.reset('DELETE');
       vaultUi.revealed.clear();
       modal.close();
-      toast('Password vault reset', { type: 'success', detail: 'Create a new master password when you are ready.' });
+      toast('Password keeper reset', { type: 'success', detail: 'Create a new master password when you are ready.' });
       ctx.rerenderCurrent();
     } catch (error) {
       setBusy(action, false);
@@ -222,7 +169,7 @@ function renderCreate(ctx, root, api, status) {
           <span class="vault-big-icon">${icon('vault', 34)}</span>
           <div class="eyebrow"><span class="eyebrow-dot"></span>Private by design</div>
           <h2>A vault that answers<br>only to you.</h2>
-          <p>Your credentials are encrypted before they touch disk. SnapX never sends them anywhere, never logs them, and cannot reset your master password.</p>
+          <p>Your logins, game accounts, email, banking details and private notes are encrypted before they touch disk. SnapX never sends them anywhere, never logs them, and cannot reset your master password.</p>
           <div class="vault-feature-list">
             <div>${icon('shieldCheck', 15)}<span><b>AES-256-GCM</b><small>Authenticated encryption for every change</small></span></div>
             <div>${icon('key', 15)}<span><b>scrypt key derivation</b><small>Slow by design, resistant to bulk guessing</small></span></div>
@@ -311,7 +258,7 @@ function renderCreate(ctx, root, api, status) {
       master.value = '';
       confirm.value = '';
       vaultUi.revealed.clear();
-      toast('Password vault created', { type: 'success', detail: 'Unlocked and ready on this device.' });
+      toast('Password keeper created', { type: 'success', detail: 'Unlocked and ready on this device.' });
       ctx.rerenderCurrent();
     } catch (error) {
       setBusy(button, false);
@@ -349,6 +296,14 @@ function renderUnlock(ctx, root, api, status) {
           <div class="vault-mini-card card">
             <span>${icon('lock', 16)}</span>
             <div><b>No recovery backdoor</b><small>SnapX cannot see or reset your master password. Reset the vault only if you accept losing its contents.</small></div>
+          </div>
+          <div class="vault-mini-card card">
+            <span>${icon('wand', 16)}</span>
+            <div>
+              <b>Need a strong password?</b>
+              <small>Generate one locally without unlocking the vault. Nothing is stored.</small>
+              <button class="vault-side-link" data-vault-open-generator type="button">${icon('key', 11)} Open generator</button>
+            </div>
           </div>
           <button class="vault-reset-link" data-vault-reset type="button">${icon('trash', 12)} Reset the vault instead</button>
         </div>
@@ -391,6 +346,7 @@ function renderUnlock(ctx, root, api, status) {
   });
 
   root.querySelector('[data-vault-reset]')?.addEventListener('click', () => resetVaultFlow(ctx, api));
+  root.querySelector('[data-vault-open-generator]')?.addEventListener('click', () => openPasswordGenerator());
   setTimeout(() => password?.focus(), 80);
 }
 
@@ -475,8 +431,20 @@ function emptyListMarkup() {
     <div class="vault-empty">
       <span class="vault-empty-icon">${icon(vaultUi.search ? 'search' : 'key', 25)}</span>
       <b>${vaultUi.search ? 'No matching credentials' : 'No credentials here yet'}</b>
-      <p>${vaultUi.search ? 'Try a different title, username, or website.' : 'Add a login, email account, bank card note, or anything else you want encrypted.'}</p>
+      <p>${vaultUi.search ? 'Try a different title, username, or website.' : 'Add a login, email account, game account, bank note, or anything else you want encrypted.'}</p>
       <button class="btn btn-primary btn-sm" data-vault-add type="button">${icon('plus', 13)} Add credential</button>
+      ${vaultUi.search ? '' : `
+        <div class="vault-quick-add">
+          <span class="vault-quick-label">Quick add</span>
+          <div class="vault-quick-chips">
+            ${QUICK_TEMPLATES.map((template) => `
+              <button class="vault-quick-chip" data-vault-template="${template.id}" type="button">
+                ${icon(template.icon, 12)} ${template.label}
+              </button>
+            `).join('')}
+          </div>
+        </div>
+      `}
     </div>
   `;
 }
@@ -493,7 +461,7 @@ function renderWorkspace(ctx, root, api, session) {
     <div class="page vault-page">
       <div class="page-head">
         <div class="page-head-copy">
-          <div class="eyebrow"><span class="eyebrow-dot"></span>Password vault<span class="line"></span>Unlocked</div>
+          <div class="eyebrow"><span class="eyebrow-dot"></span>Password keeper<span class="line"></span>Unlocked</div>
           <h1 class="page-title">Every password, <span class="grad">under lock and key.</span></h1>
           <p class="page-sub">${entries.length} credential${entries.length === 1 ? '' : 's'} encrypted on this device. Auto-locks after 5 minutes idle.</p>
         </div>
@@ -575,24 +543,33 @@ function renderWorkspace(ctx, root, api, session) {
   const findEntry = (id) => entries.find((entry) => entry.id === id) || null;
 
   const copyText = async (value, message, detail = '') => {
-    if (!value) return;
+    if (!value) return false;
     try {
       await window.snapx?.clipboard.text(value);
       toast(message, { type: 'success', detail });
+      return true;
     } catch {
       toast('Could not copy to clipboard', { type: 'error' });
+      return false;
     }
   };
 
   const copyPassword = async (entry) => {
-    if (!entry?.password) return;
+    if (!entry?.password) return false;
     try {
       const method = window.snapx?.clipboard.secret || window.snapx?.clipboard.text;
       await method(entry.password);
       toast('Password copied', { type: 'success', detail: 'The clipboard clears in 45 seconds if unchanged.' });
+      return true;
     } catch {
       toast('Could not copy the password', { type: 'error' });
+      return false;
     }
+  };
+
+  const markUsed = (entry) => {
+    entry.lastUsedAt = new Date().toISOString();
+    if (api.markUsed) api.markUsed(entry.id).catch(() => {});
   };
 
   const openAdd = () => {
@@ -604,24 +581,43 @@ function renderWorkspace(ctx, root, api, session) {
   };
 
   list.addEventListener('click', async (event) => {
+    const templateButton = event.target.closest('[data-vault-template]');
+    if (templateButton) {
+      const template = QUICK_TEMPLATES.find((item) => item.id === templateButton.dataset.vaultTemplate);
+      if (template) {
+        openEntryEditor(api, null, (saved) => {
+          entries.push(saved);
+          paintList();
+          ctx.rerenderCurrent();
+        }, template);
+      }
+      return;
+    }
     const actionButton = event.target.closest('[data-vault-action]');
     const addButton = event.target.closest('[data-vault-add]');
     if (addButton) {
       openAdd();
       return;
     }
-    if (!actionButton) return;
+    if (!actionButton) {
+      const row = event.target.closest('[data-vault-id]');
+      if (row) ctx.navigate('vault', { id: row.dataset.vaultId });
+      return;
+    }
     const row = actionButton.closest('[data-vault-id]');
     const entry = findEntry(row?.dataset.vaultId);
     if (!entry) return;
     const action = actionButton.dataset.vaultAction;
     if (action === 'copy-username') {
-      await copyText(entry.username, 'Username copied');
+      if (await copyText(entry.username, 'Username copied')) markUsed(entry);
     } else if (action === 'copy-password') {
-      await copyPassword(entry);
+      if (await copyPassword(entry)) markUsed(entry);
     } else if (action === 'open-url') {
       const url = openableUrl(entry.url);
-      if (url) window.snapx?.app.openExternal(url);
+      if (url) {
+        window.snapx?.app.openExternal(url);
+        markUsed(entry);
+      }
     } else if (action === 'reveal') {
       if (vaultUi.revealed.has(entry.id)) vaultUi.revealed.delete(entry.id);
       else vaultUi.revealed.add(entry.id);
@@ -727,29 +723,30 @@ function renderWorkspace(ctx, root, api, session) {
   });
 }
 
-function openEntryEditor(api, entry, onSaved) {
+function openEntryEditor(api, entry, onSaved, template = null) {
   const editing = Boolean(entry);
+  const draft = entry || template || {};
   const content = `
     <form data-vault-entry-form class="vault-entry-form" novalidate>
       <div class="vault-entry-grid">
         <div class="field vault-entry-span">
           <label class="field-label" for="vault-entry-title">Title</label>
-          <input class="input" id="vault-entry-title" data-entry-title value="${escapeHtml(entry?.title || '')}" maxlength="120" placeholder="e.g. GitHub, personal email, bank portal" autocomplete="off">
+          <input class="input" id="vault-entry-title" data-entry-title value="${escapeHtml(draft.title || '')}" maxlength="120" placeholder="e.g. PlayStation Network, Steam, email, bank" autocomplete="off">
         </div>
         <div class="field">
           <label class="field-label" for="vault-entry-username">Username or email</label>
-          <input class="input" id="vault-entry-username" data-entry-username value="${escapeHtml(entry?.username || '')}" maxlength="320" placeholder="you@example.com" autocomplete="off">
+          <input class="input" id="vault-entry-username" data-entry-username value="${escapeHtml(draft.username || '')}" maxlength="320" placeholder="you@example.com" autocomplete="off">
         </div>
         <div class="field">
           <label class="field-label" for="vault-entry-category">Category</label>
           <select class="select" id="vault-entry-category" data-entry-category>
-            ${CATEGORIES.map((category) => `<option value="${category.id}" ${(entry?.category || 'login') === category.id ? 'selected' : ''}>${category.label}</option>`).join('')}
+            ${CATEGORIES.map((category) => `<option value="${category.id}" ${(draft.category || 'login') === category.id ? 'selected' : ''}>${category.label}</option>`).join('')}
           </select>
         </div>
         <div class="field vault-entry-span">
           <label class="field-label" for="vault-entry-password">Password</label>
           <div class="vault-secret-field">
-            <input class="input" id="vault-entry-password" data-entry-password type="password" value="${escapeHtml(entry?.password || '')}" maxlength="2048" autocomplete="new-password" spellcheck="false" placeholder="Leave blank for a note-only credential">
+            <input class="input" id="vault-entry-password" data-entry-password type="password" value="${escapeHtml(draft.password || '')}" maxlength="2048" autocomplete="new-password" spellcheck="false" placeholder="Leave blank for a note-only credential">
             ${revealButton()}
             <button class="vault-generate-inline" data-entry-generate type="button" title="Generate a strong password">${icon('wand', 13)} Generate</button>
           </div>
@@ -757,18 +754,18 @@ function openEntryEditor(api, entry, onSaved) {
         ${strengthMarkup()}
         <div class="field vault-entry-span">
           <label class="field-label" for="vault-entry-url">Website</label>
-          <input class="input" id="vault-entry-url" data-entry-url value="${escapeHtml(entry?.url || '')}" maxlength="2048" placeholder="https://github.com" autocomplete="off" spellcheck="false">
+          <input class="input" id="vault-entry-url" data-entry-url value="${escapeHtml(draft.url || '')}" maxlength="2048" placeholder="https://github.com" autocomplete="off" spellcheck="false">
         </div>
         <div class="field vault-entry-span">
           <label class="field-label" for="vault-entry-notes">Notes</label>
-          <textarea class="textarea" id="vault-entry-notes" data-entry-notes maxlength="10000" rows="4" placeholder="Recovery questions, account numbers, or anything else you want encrypted.">${escapeHtml(entry?.notes || '')}</textarea>
+          <textarea class="textarea" id="vault-entry-notes" data-entry-notes maxlength="10000" rows="4" placeholder="Recovery questions, account numbers, or anything else you want encrypted.">${escapeHtml(draft.notes || '')}</textarea>
         </div>
       </div>
       <div class="notice notice-error" data-vault-entry-error hidden></div>
     </form>
   `;
   const modal = openModal({
-    title: editing ? 'Edit credential' : 'Add a credential',
+    title: editing ? 'Edit credential' : template ? `Add ${template.label} account` : 'Add a credential',
     subtitle: 'Everything in this form is encrypted together in your local vault.',
     size: 'lg',
     content,
@@ -804,7 +801,7 @@ function openEntryEditor(api, entry, onSaved) {
     password.type = 'text';
     const reveal = modal.modal.querySelector('[data-toggle-secret]');
     if (reveal) reveal.innerHTML = icon('eyeOff', 14);
-    paintStrength(strength, password.value);
+    paintStrength(strength, password.value, { generated: true });
     password.focus();
   });
 
@@ -898,7 +895,7 @@ function openGenerator() {
     if (lengthLabel) lengthLabel.textContent = String(lengthInput.value);
     const pct = ((Number(lengthInput.value) - 8) / 56) * 100;
     if (lengthInput) lengthInput.style.background = `linear-gradient(90deg, var(--accent) ${pct}%, rgba(255, 255, 255, .09) ${pct}%)`;
-    paintStrength(strength, current);
+    paintStrength(strength, current, { generated: true });
   };
 
   lengthInput?.addEventListener('input', generate);
@@ -1047,7 +1044,183 @@ function openChangePassword(api) {
   setTimeout(() => current.focus(), 80);
 }
 
-export async function renderVault(ctx, root) {
+function renderDetail(ctx, root, api, entry) {
+  const category = categoryFor(entry);
+  const strength = strengthFor(entry.password);
+  const host = hostLabel(entry.url) || entry.title;
+  const url = openableUrl(entry.url);
+  const created = entry.createdAt ? formatDate(entry.createdAt) : 'Unknown';
+  const used = entry.lastUsedAt ? formatDate(entry.lastUsedAt) : 'Not used yet';
+  const masked = '•'.repeat(Math.max(10, Math.min(32, entry.password ? entry.password.length : 10)));
+
+  root.innerHTML = `
+    <div class="page vault-page vault-detail-page">
+      <div class="page-head vault-detail-head">
+        <div class="page-head-copy">
+          <button class="vault-back-link" data-detail-back type="button">${icon('arrowLeft', 12)} Back to keeper</button>
+          <div class="eyebrow"><span class="eyebrow-dot"></span>${escapeHtml(category.label)}<span class="line"></span>${escapeHtml(strength.label)} password</div>
+          <h1 class="page-title vault-detail-title">
+            <span class="vault-detail-mark tone-${escapeHtml(category.id)}">${icon(category.icon, 24)}</span>
+            ${escapeHtml(host)}
+          </h1>
+          <p class="page-sub">${escapeHtml(entry.title)}${entry.username ? ` · ${escapeHtml(entry.username)}` : ''}</p>
+        </div>
+        <div class="page-actions">
+          <button class="btn btn-secondary" data-detail-edit type="button">${icon('editor', 14)} Edit</button>
+          <button class="btn btn-danger" data-detail-delete type="button">${icon('trash', 14)} Remove</button>
+        </div>
+      </div>
+
+      <section class="vault-detail-card card">
+        <div class="vault-detail-top">
+          <div class="vault-detail-site">
+            <span class="vault-detail-favicon tone-${escapeHtml(category.id)}">${icon(category.icon, 22)}</span>
+            <div>
+              <b>${escapeHtml(host)}</b>
+              <small>${escapeHtml(category.label)} · ${escapeHtml(strength.label)} password</small>
+            </div>
+          </div>
+          <span class="vault-strength-pill" data-tone="${strengthTone(strength.score)}">${icon('shieldCheck', 12)} ${strength.entropy} bits</span>
+        </div>
+
+        <div class="vault-detail-fields">
+          <div class="vault-detail-field">
+            <span class="vault-detail-label">Website address</span>
+            <div class="vault-detail-value">
+              ${url
+                ? `<button class="vault-detail-link" data-detail-open-url type="button">${escapeHtml(normalizeUrl(entry.url))}</button>
+                   <button class="btn btn-secondary btn-sm" data-detail-copy-url type="button">${icon('copy', 12)} Copy</button>`
+                : '<span class="vault-detail-muted">No website saved</span>'}
+            </div>
+          </div>
+
+          <div class="vault-detail-field">
+            <span class="vault-detail-label">Username</span>
+            <div class="vault-detail-value">
+              ${entry.username
+                ? `<span class="vault-detail-text">${escapeHtml(entry.username)}</span>
+                   <button class="btn btn-secondary btn-sm" data-detail-copy-username type="button">${icon('copy', 12)} Copy</button>`
+                : '<span class="vault-detail-muted">No username saved</span>'}
+            </div>
+          </div>
+
+          <div class="vault-detail-field">
+            <span class="vault-detail-label">Password</span>
+            <div class="vault-detail-value">
+              ${entry.password
+                ? `<code class="vault-detail-password" data-detail-password data-revealed="false">${escapeHtml(masked)}</code>
+                   <button class="icon-btn sm" data-detail-reveal type="button" title="Show password">${icon('eye', 14)}</button>
+                   <button class="btn btn-secondary btn-sm" data-detail-copy-password type="button">${icon('copy', 12)} Copy</button>`
+                : '<span class="vault-detail-muted">No password saved</span>'}
+            </div>
+          </div>
+
+          ${entry.notes ? `
+            <div class="vault-detail-field vault-detail-field-notes">
+              <span class="vault-detail-label">Notes</span>
+              <p class="vault-detail-notes">${escapeHtml(entry.notes)}</p>
+            </div>
+          ` : ''}
+        </div>
+
+        <div class="vault-detail-timeline">
+          <div class="vault-detail-time">
+            <b>${escapeHtml(created)}</b>
+            <span>Created</span>
+          </div>
+          <div class="vault-detail-track" aria-hidden="true"><i></i><i></i></div>
+          <div class="vault-detail-time right">
+            <b data-detail-used>${escapeHtml(used)}</b>
+            <span>Last used</span>
+          </div>
+        </div>
+
+        <div class="vault-detail-foot">
+          <span>${icon('lock', 11)} Encrypted with AES-256-GCM</span>
+          <button class="vault-side-link" data-detail-favorite type="button">${icon(entry.favorite ? 'starFill' : 'star', 12)} ${entry.favorite ? 'Favorited' : 'Add to favorites'}</button>
+        </div>
+      </section>
+    </div>
+  `;
+
+  const passwordEl = root.querySelector('[data-detail-password]');
+  const revealButtonEl = root.querySelector('[data-detail-reveal]');
+
+  const markUsed = () => {
+    entry.lastUsedAt = new Date().toISOString();
+    const usedLabel = root.querySelector('[data-detail-used]');
+    if (usedLabel) usedLabel.textContent = formatDate(entry.lastUsedAt);
+    if (api.markUsed) api.markUsed(entry.id).catch(() => {});
+  };
+
+  const copy = async (value, message, detail = '', secret = false) => {
+    if (!value) return false;
+    try {
+      const method = secret
+        ? (window.snapx?.clipboard.secret || window.snapx?.clipboard.text)
+        : window.snapx?.clipboard.text;
+      await method(value);
+      toast(message, { type: 'success', detail });
+      return true;
+    } catch {
+      toast('Could not copy to clipboard', { type: 'error' });
+      return false;
+    }
+  };
+
+  root.querySelector('[data-detail-back]')?.addEventListener('click', () => ctx.navigate('vault'));
+  root.querySelector('[data-detail-edit]')?.addEventListener('click', () => {
+    openEntryEditor(api, entry, () => ctx.rerenderCurrent());
+  });
+  root.querySelector('[data-detail-delete]')?.addEventListener('click', async () => {
+    const confirmed = await confirmDialog({
+      title: `Delete “${entry.title}”?`,
+      message: 'This removes the credential from the encrypted vault. It cannot be undone.',
+      confirmLabel: 'Delete credential',
+      danger: true
+    });
+    if (!confirmed) return;
+    try {
+      await api.remove(entry.id);
+      toast('Credential deleted', { type: 'success' });
+      ctx.navigate('vault');
+    } catch (error) {
+      toast(errorText(error, 'Could not delete the credential'), { type: 'error' });
+    }
+  });
+  root.querySelector('[data-detail-open-url]')?.addEventListener('click', () => {
+    if (!url) return;
+    window.snapx?.app.openExternal(url);
+    markUsed();
+  });
+  root.querySelector('[data-detail-copy-url]')?.addEventListener('click', async () => {
+    if (await copy(normalizeUrl(entry.url), 'Website copied')) markUsed();
+  });
+  root.querySelector('[data-detail-copy-username]')?.addEventListener('click', async () => {
+    if (await copy(entry.username, 'Username copied')) markUsed();
+  });
+  root.querySelector('[data-detail-copy-password]')?.addEventListener('click', async () => {
+    if (await copy(entry.password, 'Password copied', 'The clipboard clears in 45 seconds if unchanged.', true)) markUsed();
+  });
+  revealButtonEl?.addEventListener('click', () => {
+    const showing = passwordEl.dataset.revealed === 'true';
+    passwordEl.textContent = showing ? masked : entry.password;
+    passwordEl.dataset.revealed = showing ? 'false' : 'true';
+    passwordEl.classList.toggle('revealed', !showing);
+    revealButtonEl.innerHTML = icon(showing ? 'eye' : 'eyeOff', 14);
+    revealButtonEl.title = showing ? 'Show password' : 'Hide password';
+  });
+  root.querySelector('[data-detail-favorite]')?.addEventListener('click', async () => {
+    try {
+      await api.save({ ...entry, favorite: !entry.favorite });
+      ctx.rerenderCurrent();
+    } catch (error) {
+      toast(errorText(error, 'Could not update the favorite'), { type: 'error' });
+    }
+  });
+}
+
+export async function renderVault(ctx, root, params = {}) {
   const api = window.snapx?.vault;
   if (!api) {
     root.innerHTML = `
@@ -1113,6 +1286,14 @@ export async function renderVault(ctx, root) {
 
   if (!session?.unlocked) {
     renderUnlock(ctx, root, api, session || status);
+    return;
+  }
+
+  const selected = params?.id
+    ? (session.entries || []).find((entry) => entry.id === params.id)
+    : null;
+  if (selected) {
+    renderDetail(ctx, root, api, selected);
     return;
   }
 

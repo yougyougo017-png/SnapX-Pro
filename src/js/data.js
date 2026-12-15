@@ -248,7 +248,7 @@ export const NAV_ITEMS = [
     { id: 'ai', name: 'AI Studio', icon: 'ai', badge: 'AI' }
   ]},
   { section: 'Utilities', items: [
-    { id: 'vault', name: 'Password Vault', icon: 'vault' },
+    { id: 'vault', name: 'Password Keeper', icon: 'vault' },
     { id: 'files', name: 'File Manager', icon: 'files' }
   ]},
   { section: 'Customize', items: [
