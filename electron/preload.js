@@ -71,9 +71,10 @@ contextBridge.exposeInMainWorld('snapx', {
   },
   vault: {
     status: () => ipcRenderer.invoke('vault:status'),
-    create: (password) => ipcRenderer.invoke('vault:create', password),
-    unlock: (password) => ipcRenderer.invoke('vault:unlock', password),
+    create: (password, options) => ipcRenderer.invoke('vault:create', password, options),
+    unlock: (password, options) => ipcRenderer.invoke('vault:unlock', password, options),
     lock: () => ipcRenderer.invoke('vault:lock'),
+    setRemember: (enabled) => ipcRenderer.invoke('vault:set-remember', enabled),
     touch: () => ipcRenderer.invoke('vault:touch'),
     list: () => ipcRenderer.invoke('vault:list'),
     save: (payload) => ipcRenderer.invoke('vault:save', payload),

@@ -160,6 +160,8 @@ async function resetVaultFlow(ctx, api) {
 }
 
 function renderCreate(ctx, root, api, status) {
+  const rememberAvailable = status.rememberAvailable !== false;
+  const rememberChecked = rememberAvailable && status.rememberDevice !== false;
   root.innerHTML = `
     <div class="page vault-page">
       ${pageHeadMarkup()}
@@ -173,7 +175,7 @@ function renderCreate(ctx, root, api, status) {
           <div class="vault-feature-list">
             <div>${icon('shieldCheck', 15)}<span><b>AES-256-GCM</b><small>Authenticated encryption for every change</small></span></div>
             <div>${icon('key', 15)}<span><b>scrypt key derivation</b><small>Slow by design, resistant to bulk guessing</small></span></div>
-            <div>${icon('lock', 15)}<span><b>5-minute auto-lock</b><small>The key is wiped from memory when idle</small></span></div>
+            <div>${icon('lock', 15)}<span><b>Locked when you want it</b><small>Optional 5-minute idle auto-lock, or stay signed in on this device</small></span></div>
           </div>
           <div class="vault-encryption-note">
             ${icon('info', 13)}
@@ -203,6 +205,15 @@ function renderCreate(ctx, root, api, status) {
             <label class="vault-ack">
               <input type="checkbox" data-vault-ack>
               <span>I understand that if I forget this password, the vault cannot be recovered.</span>
+            </label>
+            <label class="vault-remember-option ${rememberAvailable ? '' : 'disabled'}">
+              <input type="checkbox" data-create-remember ${rememberChecked ? 'checked' : ''} ${rememberAvailable ? '' : 'disabled'}>
+              <span>
+                <b>${icon('unlock', 12)} Stay signed in on this device</b>
+                <small>${rememberAvailable
+                  ? 'Saves an unlock key protected by secure storage on this device, so you won’t re-enter your master password after restarts. Locking forgets it.'
+                  : 'Secure storage is not available on this device, so you’ll enter your master password each time.'}</small>
+              </span>
             </label>
             <div class="notice notice-error" data-vault-error hidden></div>
             <button class="btn btn-primary btn-lg btn-block" data-vault-create-submit type="submit">${icon('vault', 16)} Create encrypted vault</button>
@@ -252,13 +263,19 @@ function renderCreate(ctx, root, api, status) {
     }
     showInlineError(errorBox, '');
     const button = root.querySelector('[data-vault-create-submit]');
+    const remember = rememberAvailable && Boolean(root.querySelector('[data-create-remember]')?.checked);
     setBusy(button, true, 'Encrypting…');
     try {
-      await api.create(password);
+      const session = await api.create(password, { remember });
       master.value = '';
       confirm.value = '';
       vaultUi.revealed.clear();
-      toast('Password keeper created', { type: 'success', detail: 'Unlocked and ready on this device.' });
+      toast('Password keeper created', {
+        type: 'success',
+        detail: session?.remembered
+          ? 'Saved on this device — it will unlock automatically next time.'
+          : 'Unlocked for now. Auto-locks after 5 minutes idle.'
+      });
       ctx.rerenderCurrent();
     } catch (error) {
       setBusy(button, false);
@@ -268,6 +285,8 @@ function renderCreate(ctx, root, api, status) {
 }
 
 function renderUnlock(ctx, root, api, status) {
+  const rememberAvailable = status.rememberAvailable !== false;
+  const rememberChecked = rememberAvailable && status.rememberDevice !== false;
   root.innerHTML = `
     <div class="page vault-page">
       ${pageHeadMarkup()}
@@ -277,7 +296,7 @@ function renderUnlock(ctx, root, api, status) {
           <span class="vault-locked-icon">${icon('lock', 30)}<i></i></span>
           <div class="eyebrow"><span class="eyebrow-dot"></span>Vault locked</div>
           <h2>Welcome back.</h2>
-          <p>Enter your master password to decrypt the vault in memory. It stays unlocked for 5 minutes after your last action.</p>
+          <p>Enter your master password to decrypt the vault in memory. Keep “Stay signed in” on to skip this step next time on this device.</p>
           <form data-vault-unlock class="vault-unlock-form" novalidate>
             <div class="vault-secret-field">
               <input class="input" data-unlock-password type="password" autocomplete="current-password" spellcheck="false" placeholder="Master password" aria-label="Master password">
@@ -285,6 +304,15 @@ function renderUnlock(ctx, root, api, status) {
             </div>
             <button class="btn btn-primary btn-lg" data-unlock-submit type="submit">${icon('key', 16)} Unlock</button>
           </form>
+          <label class="vault-remember-option vault-remember-unlock ${rememberAvailable ? '' : 'disabled'}">
+            <input type="checkbox" data-unlock-remember ${rememberChecked ? 'checked' : ''} ${rememberAvailable ? '' : 'disabled'}>
+            <span>
+              <b>${icon('unlock', 12)} Stay signed in on this device</b>
+              <small>${rememberAvailable
+                ? 'Unlocks automatically next time using an unlock key protected by this device’s secure storage. The master password itself is never saved.'
+                : 'Secure storage is not available on this device, so you’ll enter your master password each time.'}</small>
+            </span>
+          </label>
           <div class="notice notice-error" data-vault-error hidden></div>
           <div class="vault-locked-meta">
             ${status.updatedAt ? `<span>${icon('history', 10)} Updated ${escapeHtml(timeAgo(status.updatedAt))}</span>` : ''}
@@ -331,12 +359,18 @@ function renderUnlock(ctx, root, api, status) {
     }
     showInlineError(errorBox, '');
     const button = root.querySelector('[data-unlock-submit]');
+    const remember = rememberAvailable && Boolean(root.querySelector('[data-unlock-remember]')?.checked);
     setBusy(button, true, 'Decrypting…');
     try {
-      await api.unlock(password.value);
+      const session = await api.unlock(password.value, { remember });
       password.value = '';
       vaultUi.revealed.clear();
-      toast('Vault unlocked', { type: 'success', detail: 'Auto-locks after 5 minutes idle.' });
+      toast('Vault unlocked', {
+        type: 'success',
+        detail: session?.remembered
+          ? 'Saved on this device — it will unlock automatically next time.'
+          : 'Auto-locks after 5 minutes idle.'
+      });
       ctx.rerenderCurrent();
     } catch (error) {
       setBusy(button, false);
@@ -451,6 +485,7 @@ function emptyListMarkup() {
 
 function renderWorkspace(ctx, root, api, session) {
   let entries = Array.isArray(session.entries) ? session.entries : [];
+  const remembered = Boolean(session.remembered);
   const stats = securityStats(entries);
   const categoryCounts = Object.fromEntries(CATEGORIES.map((category) => [
     category.id,
@@ -463,13 +498,13 @@ function renderWorkspace(ctx, root, api, session) {
         <div class="page-head-copy">
           <div class="eyebrow"><span class="eyebrow-dot"></span>Password keeper<span class="line"></span>Unlocked</div>
           <h1 class="page-title">Every password, <span class="grad">under lock and key.</span></h1>
-          <p class="page-sub">${entries.length} credential${entries.length === 1 ? '' : 's'} encrypted on this device. Auto-locks after 5 minutes idle.</p>
+          <p class="page-sub">${entries.length} credential${entries.length === 1 ? '' : 's'} encrypted on this device. ${remembered ? 'Saved login on this device — stays unlocked until you lock it.' : 'Auto-locks after 5 minutes idle.'}</p>
         </div>
         <div class="page-actions">
-          <span class="pill green">${icon('shieldCheck', 11)} Unlocked locally</span>
+          <span class="pill green">${icon('shieldCheck', 11)} ${remembered ? 'Saved on this device' : 'Unlocked locally'}</span>
           <button class="btn btn-secondary" data-vault-generate type="button">${icon('wand', 14)} Generator</button>
           <button class="btn btn-primary" data-vault-add type="button">${icon('plus', 14)} Add credential</button>
-          <button class="icon-btn lg" data-vault-lock type="button" title="Lock vault">${icon('lock', 17)}</button>
+          <button class="icon-btn lg" data-vault-lock type="button" title="${remembered ? 'Lock vault and forget saved login' : 'Lock vault'}">${icon('lock', 17)}</button>
         </div>
       </div>
 
@@ -502,7 +537,7 @@ function renderWorkspace(ctx, root, api, session) {
             <p>${stats.weak || stats.reused ? 'Use the generator for a unique password on every account.' : 'No weak or reused passwords detected.'}</p>
           </div>
           <div class="vault-side-foot">
-            <div class="vault-auto-lock">${icon('timer', 12)}<span>Locks after 5 min idle</span></div>
+            <div class="vault-auto-lock">${remembered ? `${icon('unlock', 12)}<span>Stays signed in on this device</span>` : `${icon('timer', 12)}<span>Locks after 5 min idle</span>`}</div>
             <button class="vault-side-link" data-vault-settings type="button">${icon('settings', 12)} Vault settings</button>
           </div>
         </aside>
@@ -681,12 +716,13 @@ function renderWorkspace(ctx, root, api, session) {
   });
 
   root.querySelector('[data-vault-generate]')?.addEventListener('click', () => openGenerator());
-  root.querySelector('[data-vault-settings]')?.addEventListener('click', () => openVaultSettings(ctx, api));
+  root.querySelector('[data-vault-settings]')?.addEventListener('click', () => openVaultSettings(ctx, api, session));
   root.querySelector('[data-vault-lock]')?.addEventListener('click', async () => {
     try {
       await api.lock();
       vaultUi.revealed.clear();
-      toast('Vault locked', { type: 'info' });
+      if (remembered) toast('Vault locked', { type: 'info', detail: 'Saved login was removed from this device.' });
+      else toast('Vault locked', { type: 'info' });
       ctx.rerenderCurrent();
     } catch (error) {
       toast(errorText(error, 'Could not lock the vault'), { type: 'error' });
@@ -914,7 +950,9 @@ function openGenerator() {
   generate();
 }
 
-function openVaultSettings(ctx, api) {
+function openVaultSettings(ctx, api, session = {}) {
+  const remembered = Boolean(session.remembered);
+  const rememberAvailable = session.rememberAvailable !== false;
   const modal = openModal({
     title: 'Vault settings',
     subtitle: 'Maintenance actions for this local encrypted vault.',
@@ -927,6 +965,15 @@ function openVaultSettings(ctx, api) {
           <button class="btn btn-secondary btn-sm" data-vault-change-password type="button">Change</button>
         </div>
         <div class="vault-settings-row">
+          <span class="vault-settings-icon">${icon(remembered ? 'unlock' : 'lock', 16)}</span>
+          <div><b>Saved login on this device</b><small>${remembered
+            ? 'Unlocks automatically using an unlock key protected by OS secure storage. Locking forgets it.'
+            : rememberAvailable
+              ? 'Save an OS-protected unlock key so you don’t have to enter your master password every time.'
+              : 'Secure storage is not available on this device.'}</small></div>
+          <button class="btn btn-secondary btn-sm" data-vault-remember-toggle type="button" ${rememberAvailable || remembered ? '' : 'disabled'}>${remembered ? 'Forget' : 'Enable'}</button>
+        </div>
+        <div class="vault-settings-row">
           <span class="vault-settings-icon">${icon('hardDrive', 16)}</span>
           <div><b>Reveal encrypted file</b><small>Opens the vault's folder so you can back up the encrypted <span class="mono">vault.json</span>.</small></div>
           <button class="btn btn-secondary btn-sm" data-vault-reveal-file type="button">Reveal</button>
@@ -937,11 +984,28 @@ function openVaultSettings(ctx, api) {
           <button class="btn btn-danger btn-sm" data-vault-reset-settings type="button">Reset</button>
         </div>
       </div>
-      <div class="notice mt-16">${icon('shieldCheck', 14)}<span>SnapX never stores the master password. Auto-lock clears the derived key from memory after 5 minutes idle.</span></div>
+      <div class="notice mt-16">${icon('shieldCheck', 14)}<span>SnapX never stores the master password. The optional saved login is an unlock key encrypted by this device’s secure storage. Without it, auto-lock clears the key from memory after 5 minutes idle.</span></div>
     `,
     footer: `<button class="btn btn-secondary" data-vault-settings-close type="button">Close</button>`
   });
   modal.modal.querySelector('[data-vault-settings-close]')?.addEventListener('click', () => modal.close());
+  modal.modal.querySelector('[data-vault-remember-toggle]')?.addEventListener('click', async (event) => {
+    const button = event.currentTarget;
+    setBusy(button, true, remembered ? 'Forgetting…' : 'Saving…');
+    try {
+      const next = await api.setRemember(!remembered);
+      const saved = Boolean(next?.remembered);
+      modal.close();
+      toast(saved ? 'Login saved on this device' : 'Saved login removed', {
+        type: 'success',
+        detail: saved ? 'You won’t need to re-enter your master password on this device.' : 'You’ll unlock with your master password next time.'
+      });
+      ctx.rerenderCurrent();
+    } catch (error) {
+      setBusy(button, false);
+      toast(errorText(error, remembered ? 'Could not remove the saved login' : 'Could not save the login'), { type: 'error' });
+    }
+  });
   modal.modal.querySelector('[data-vault-reveal-file]')?.addEventListener('click', async () => {
     try {
       const revealed = await api.reveal();

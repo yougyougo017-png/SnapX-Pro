@@ -92,6 +92,7 @@ let autoclipThumbsDir = '';
 let settingsFile = '';
 let secretsFile = '';
 let vaultFile = '';
+let vaultRememberFile = '';
 let settings = {};
 let secrets = {};
 let gallery = { items: [] };
@@ -117,6 +118,7 @@ const vaultState = {
   key: null,
   data: null,
   salt: null,
+  remembered: false,
   timer: null,
   failures: 0,
   blockedUntil: 0
@@ -235,6 +237,9 @@ const DEFAULT_SETTINGS = {
   integrations: {
     cloudSync: false
   },
+  vault: {
+    rememberDevice: true
+  },
   floatingToolbar: false,
   samplesHidden: false,
   onboardingDone: true
@@ -293,6 +298,7 @@ function ensureDirectories() {
   settingsFile = path.join(userData, 'settings.json');
   secretsFile = path.join(userData, 'secrets.json');
   vaultFile = path.join(userData, 'vault.json');
+  vaultRememberFile = path.join(userData, 'vault-remember.json');
   fs.mkdirSync(galleryDir, { recursive: true });
   fs.mkdirSync(recordingsDir, { recursive: true });
   fs.mkdirSync(autoclipThumbsDir, { recursive: true });
@@ -2627,8 +2633,90 @@ async function writeVaultEnvelope(envelope) {
   }
 }
 
-async function decryptVaultEnvelope(envelope, password) {
-  const key = await deriveVaultKey(password, envelope.saltBuffer, envelope);
+function vaultSecretStorageAvailable() {
+  try {
+    if (!safeStorage.isEncryptionAvailable()) return false;
+    if (process.platform === 'linux') {
+      const backend = safeStorage.getSelectedStorageBackend?.();
+      if (backend === 'basic_text' || backend === 'unknown') return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function vaultRememberExists() {
+  return Boolean(vaultRememberFile && fs.existsSync(vaultRememberFile));
+}
+
+function readVaultRemember() {
+  if (!vaultRememberExists()) return null;
+  try {
+    const raw = JSON.parse(fs.readFileSync(vaultRememberFile, 'utf8'));
+    if (!raw || raw.version !== 1 || raw.protection !== 'safeStorage'
+      || typeof raw.key !== 'string' || !raw.key
+      || typeof raw.salt !== 'string' || !raw.salt) {
+      return null;
+    }
+    return raw;
+  } catch {
+    return null;
+  }
+}
+
+async function writeVaultRemember(key, salt) {
+  if (!vaultSecretStorageAvailable()) return false;
+  const encrypted = safeStorage.encryptString(key.toString('base64'));
+  await writeJson(vaultRememberFile, {
+    version: 1,
+    protection: 'safeStorage',
+    key: encrypted.toString('base64'),
+    salt: salt.toString('base64'),
+    updatedAt: new Date().toISOString()
+  });
+  if (!isWin) await fsp.chmod(vaultRememberFile, 0o600).catch(() => {});
+  return true;
+}
+
+async function clearVaultRemember() {
+  if (vaultRememberFile && fs.existsSync(vaultRememberFile)) {
+    await fsp.rm(vaultRememberFile, { force: true }).catch(() => {});
+  }
+  vaultState.remembered = false;
+}
+
+function updateRememberPreference(remember) {
+  const next = Boolean(remember);
+  if (settings.vault?.rememberDevice === next) return;
+  settings.vault = { ...(settings.vault || {}), rememberDevice: next };
+  writeJson(settingsFile, settings).catch(() => {});
+}
+
+function readVaultRememberOption(options) {
+  if (options && typeof options === 'object' && Object.prototype.hasOwnProperty.call(options, 'remember')) {
+    return Boolean(options.remember);
+  }
+  return settings.vault?.rememberDevice !== false;
+}
+
+async function persistRememberedSession(key, salt, remember) {
+  const wanted = Boolean(remember);
+  updateRememberPreference(wanted);
+  if (!wanted) {
+    await clearVaultRemember();
+    return false;
+  }
+  try {
+    if (await writeVaultRemember(key, salt)) return true;
+  } catch {
+    /* fall through to clearing stale saved login */
+  }
+  await clearVaultRemember();
+  return false;
+}
+
+function decryptVaultData(envelope, key) {
   let plaintext;
   try {
     const decipher = crypto.createDecipheriv('aes-256-gcm', key, envelope.ivBuffer);
@@ -2636,25 +2724,112 @@ async function decryptVaultEnvelope(envelope, password) {
     decipher.setAuthTag(envelope.tagBuffer);
     plaintext = Buffer.concat([decipher.update(envelope.dataBuffer), decipher.final()]);
   } catch {
-    key.fill(0);
     throw new Error('Incorrect master password.');
   }
   try {
-    const data = JSON.parse(plaintext.toString('utf8'));
-    if (!data || typeof data !== 'object' || !Array.isArray(data.entries)) {
-      throw new Error('Invalid vault payload.');
+    let data;
+    try {
+      data = JSON.parse(plaintext.toString('utf8'));
+    } catch {
+      throw new Error('The vault file is damaged or unsupported.');
     }
-    return { key, data };
-  } catch {
-    key.fill(0);
-    throw new Error('The vault file is damaged or unsupported.');
+    if (!data || typeof data !== 'object' || !Array.isArray(data.entries)) {
+      throw new Error('The vault file is damaged or unsupported.');
+    }
+    return data;
   } finally {
     plaintext.fill(0);
   }
 }
 
+async function decryptVaultEnvelope(envelope, password) {
+  const key = await deriveVaultKey(password, envelope.saltBuffer, envelope);
+  try {
+    const data = decryptVaultData(envelope, key);
+    return { key, data };
+  } catch (error) {
+    key.fill(0);
+    throw error;
+  }
+}
+
+function decryptRememberedKey(payload) {
+  try {
+    const encoded = safeStorage.decryptString(Buffer.from(payload.key, 'base64'));
+    const key = Buffer.from(encoded, 'base64');
+    if (key.length !== 32) {
+      key.fill(0);
+      return null;
+    }
+    return key;
+  } catch {
+    return null;
+  }
+}
+
+async function restoreRememberedVault() {
+  if (!vaultFileExists()) {
+    await clearVaultRemember();
+    return false;
+  }
+  if (!vaultRememberExists()) return false;
+  if (!vaultSecretStorageAvailable()) return false;
+  let key = null;
+  try {
+    const envelope = readVaultEnvelope();
+    const remembered = readVaultRemember();
+    if (!remembered || remembered.salt !== envelope.saltBuffer.toString('base64')) {
+      throw new Error('Saved login does not match this vault.');
+    }
+    key = decryptRememberedKey(remembered);
+    if (!key) throw new Error('Saved login could not be read.');
+    const data = decryptVaultData(envelope, key);
+    const restoredKey = key;
+    key = null;
+    setVaultSession(restoredKey, data, envelope.saltBuffer, { remembered: true });
+    vaultState.failures = 0;
+    vaultState.blockedUntil = 0;
+    return true;
+  } catch {
+    if (key) key.fill(0);
+    await clearVaultRemember();
+    return false;
+  }
+}
+
+async function setVaultRemember(enabled) {
+  requireVaultSession();
+  const remember = Boolean(enabled);
+  updateRememberPreference(remember);
+  if (remember) {
+    if (!vaultSecretStorageAvailable()) {
+      throw new Error('Secure storage is not available on this device.');
+    }
+    let saved = false;
+    try {
+      saved = await writeVaultRemember(vaultState.key, vaultState.salt);
+    } catch {
+      saved = false;
+    }
+    if (!saved) throw new Error('Could not save the login in secure storage.');
+    vaultState.remembered = true;
+    if (vaultState.timer) {
+      clearTimeout(vaultState.timer);
+      vaultState.timer = null;
+    }
+  } else {
+    await clearVaultRemember();
+    scheduleVaultAutoLock();
+  }
+  return vaultStatusPayload();
+}
+
 function scheduleVaultAutoLock() {
-  if (vaultState.timer) clearTimeout(vaultState.timer);
+  if (vaultState.timer) {
+    clearTimeout(vaultState.timer);
+    vaultState.timer = null;
+  }
+  if (!vaultState.key || !vaultState.data || vaultState.remembered) return;
   vaultState.timer = setTimeout(() => clearVaultSession('idle'), VAULT_AUTO_LOCK_MS);
   vaultState.timer.unref?.();
 }
@@ -2669,22 +2844,24 @@ function clearVaultSession(reason = 'manual', notify = true) {
   vaultState.key = null;
   vaultState.data = null;
   vaultState.salt = null;
+  vaultState.remembered = false;
   if (notify && wasUnlocked && mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('vault:locked', { reason });
   }
   return wasUnlocked;
 }
 
-function setVaultSession(key, data, salt) {
+function setVaultSession(key, data, salt, options = {}) {
   if (vaultState.key && vaultState.key !== key) vaultState.key.fill(0);
   vaultState.key = key;
   vaultState.data = data;
   vaultState.salt = salt;
+  vaultState.remembered = Boolean(options.remembered);
   scheduleVaultAutoLock();
 }
 
 function touchVaultSession() {
-  if (vaultState.key && vaultState.data) scheduleVaultAutoLock();
+  if (vaultState.key && vaultState.data && !vaultState.remembered) scheduleVaultAutoLock();
 }
 
 function vaultStatusPayload() {
@@ -2703,6 +2880,9 @@ function vaultStatusPayload() {
   return {
     exists,
     unlocked: Boolean(vaultState.key && vaultState.data),
+    remembered: Boolean(vaultState.key && vaultState.data && vaultState.remembered),
+    rememberAvailable: vaultSecretStorageAvailable(),
+    rememberDevice: settings.vault?.rememberDevice !== false,
     autoLockSeconds: Math.round(VAULT_AUTO_LOCK_MS / 1000),
     entryCount: vaultState.data ? vaultState.data.entries.length : null,
     updatedAt,
@@ -2758,7 +2938,7 @@ function normalizeVaultEntry(payload = {}, existing = null) {
   };
 }
 
-async function createVault(password) {
+async function createVault(password, options = {}) {
   if (vaultFileExists()) throw new Error('A vault already exists on this device.');
   const masterPassword = validateMasterPassword(password);
   const salt = crypto.randomBytes(16);
@@ -2767,7 +2947,8 @@ async function createVault(password) {
   const data = { version: 1, entries: [], createdAt: now, updatedAt: now };
   try {
     await writeVaultEnvelope(encryptVaultData(data, key, salt));
-    setVaultSession(key, data, salt);
+    const remembered = await persistRememberedSession(key, salt, readVaultRememberOption(options));
+    setVaultSession(key, data, salt, { remembered });
   } catch (error) {
     key.fill(0);
     throw error;
@@ -2777,7 +2958,7 @@ async function createVault(password) {
   return vaultSessionPayload();
 }
 
-async function unlockVault(password) {
+async function unlockVault(password, options = {}) {
   if (!vaultFileExists()) throw new Error('No vault exists yet.');
   const value = String(password ?? '');
   if (!value) throw new Error('Enter your master password.');
@@ -2791,7 +2972,8 @@ async function unlockVault(password) {
     const { key, data } = await decryptVaultEnvelope(envelope, value);
     vaultState.failures = 0;
     vaultState.blockedUntil = 0;
-    setVaultSession(key, data, envelope.saltBuffer);
+    const remembered = await persistRememberedSession(key, envelope.saltBuffer, readVaultRememberOption(options));
+    setVaultSession(key, data, envelope.saltBuffer, { remembered });
     return vaultSessionPayload();
   } catch (error) {
     vaultState.failures += 1;
@@ -2859,11 +3041,21 @@ async function changeVaultMasterPassword(currentPassword, nextPassword) {
   const masterPassword = validateMasterPassword(nextPassword);
   const salt = crypto.randomBytes(16);
   const key = await deriveVaultKey(masterPassword, salt, VAULT_SCRYPT);
+  const wasRemembered = Boolean(vaultState.remembered);
   try {
     const nextData = { ...decrypted.data, updatedAt: new Date().toISOString() };
     await writeVaultEnvelope(encryptVaultData(nextData, key, salt));
+    let remembered = false;
+    if (wasRemembered) {
+      try {
+        remembered = await writeVaultRemember(key, salt);
+      } catch {
+        remembered = false;
+      }
+    }
+    if (!remembered) await clearVaultRemember();
     decrypted.key.fill(0);
-    setVaultSession(key, nextData, salt);
+    setVaultSession(key, nextData, salt, { remembered });
   } catch (error) {
     key.fill(0);
     throw error;
@@ -2876,6 +3068,7 @@ async function resetVault(confirmation) {
     throw new Error('Type DELETE to confirm resetting the vault.');
   }
   clearVaultSession('reset', false);
+  await clearVaultRemember();
   if (vaultFileExists()) await fsp.rm(vaultFile, { force: true });
   vaultState.failures = 0;
   vaultState.blockedUntil = 0;
@@ -3316,12 +3509,14 @@ function setupIpc() {
   }));
 
   ipcMain.handle('vault:status', () => vaultStatusPayload());
-  ipcMain.handle('vault:create', async (_event, password) => createVault(password));
-  ipcMain.handle('vault:unlock', async (_event, password) => unlockVault(password));
-  ipcMain.handle('vault:lock', () => {
+  ipcMain.handle('vault:create', async (_event, password, options) => createVault(password, options || {}));
+  ipcMain.handle('vault:unlock', async (_event, password, options) => unlockVault(password, options || {}));
+  ipcMain.handle('vault:lock', async () => {
     clearVaultSession('manual', false);
+    await clearVaultRemember();
     return vaultStatusPayload();
   });
+  ipcMain.handle('vault:set-remember', async (_event, enabled) => setVaultRemember(enabled));
   ipcMain.handle('vault:touch', () => {
     touchVaultSession();
     return true;
@@ -3888,6 +4083,7 @@ app.on('second-instance', () => {
 app.whenReady().then(async () => {
   ensureDirectories();
   loadState();
+  await restoreRememberedVault();
   setupProtocol();
   setupIpc();
   setupMediaHandler();

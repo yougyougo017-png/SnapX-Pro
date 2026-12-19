@@ -44,6 +44,7 @@ const ICONS = {
   cloud: '<path d="M7 18a4.5 4.5 0 0 1-.5-9A6 6 0 0 1 18 9.5a4.3 4.3 0 0 1 0 8.5H7Z"/>',
   cloudCheck: '<path d="M7 18a4.5 4.5 0 0 1-.5-9A6 6 0 0 1 18 9.5a4.3 4.3 0 0 1 0 8.5H7Z"/><path d="m9.5 13.5 2 2 3.5-3.7"/>',
   lock: '<rect x="5" y="10" width="14" height="11" rx="2.5"/><path d="M8.5 10V7.5a3.5 3.5 0 0 1 7 0V10"/><circle cx="12" cy="15.5" r="1.2" fill="currentColor" stroke="none"/>',
+  unlock: '<rect x="5" y="10" width="14" height="11" rx="2.5"/><path d="M8.5 10V7.5a3.5 3.5 0 0 1 6.6-1.6"/><circle cx="12" cy="15.5" r="1.2" fill="currentColor" stroke="none"/>',
   folder: '<path d="M3.5 6.5A2.5 2.5 0 0 1 6 4h4l2 2.5h6a2.5 2.5 0 0 1 2.5 2.5v8A2.5 2.5 0 0 1 18 19.5H6A2.5 2.5 0 0 1 3.5 17V6.5Z"/>',
   folderOpen: '<path d="M3.5 8V6.5A2.5 2.5 0 0 1 6 4h4l2 2.5h6A2.5 2.5 0 0 1 20.5 9v1M4 9h17l-2.2 8.2a2 2 0 0 1-1.9 1.3H5.7a2 2 0 0 1-2-1.6L2.2 10.4A1.5 1.5 0 0 1 3.7 9H4Z"/>',
   keyboard: '<rect x="2.5" y="6" width="19" height="12" rx="2.5"/><path d="M6 10h.01M9 10h.01M12 10h.01M15 10h.01M18 10h.01M6 14h.01M9 14h.01M12 14h.01M15 14h.01M18 14h.01"/>',

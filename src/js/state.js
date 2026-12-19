@@ -96,6 +96,9 @@ export function normalizeSettings(raw = {}) {
     integrations: {
       cloudSync: false
     },
+    vault: {
+      rememberDevice: true
+    },
     floatingToolbar: false,
     samplesHidden: false,
     onboardingDone: true
@@ -111,6 +114,7 @@ export function normalizeSettings(raw = {}) {
     ai: { ...defaults.ai, ...(raw.ai || {}) },
     updates: { ...defaults.updates, ...(raw.updates || {}) },
     integrations: { ...defaults.integrations, ...(raw.integrations || {}) },
+    vault: { ...defaults.vault, ...(raw.vault || {}) },
     secrets: raw.secrets || {}
   };
 }

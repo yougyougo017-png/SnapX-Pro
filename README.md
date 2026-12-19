@@ -11,7 +11,8 @@
   Built with Electron, vanilla ES modules, and a glass-and-gold interface that feels at home next to Discord, Windows 11, and macOS.
 </p>
 
-<p align="center"><b>New in 1.8.0</b> — credential pages: open any saved login to see its website, username, password, notes, created date and last-used date, with large Copy buttons and quick edit/remove actions.<br>
+<p align="center"><b>New in 1.9.0</b> — saved login: opt into “Stay signed in on this device” to keep the Password Keeper unlocked across restarts and idle time using an unlock key protected by OS secure storage.<br>
+<b>1.8.0</b> — credential pages: open any saved login to see its website, username, password, notes, created date and last-used date, with large Copy buttons and quick edit/remove actions.<br>
 <b>1.7.1</b> — Password Keeper: a clearer home for your encrypted logins, with a Gaming category, PS5/Steam/Xbox quick-add presets, and shortcuts across the workspace.<br>
 <b>1.7.0</b> — a standalone password generator with adjustable length, character sets, look-alike exclusion, live entropy, and one-click copy.<br>
 <b>1.6.1</b> — smoother AutoClip: 720p motion capture and a lighter rolling-buffer prune keep saved highlights at a steady 30 fps.<br>
@@ -36,7 +37,7 @@ Snipping Tool gets the rectangle. SnapX Pro gets the whole workflow: capture, an
 - **AI when you want it** — on-device color extraction, 2× upscaling, and QR scanning work with no key. Connect an OpenAI key or point SnapX at a local Ollama/LM Studio server for OCR, summaries, code detection, sensitive-region detection, and removal planning.
 - **Never miss the moment** — AutoClip keeps a 30-second to 5-minute gameplay buffer in memory, detects audio spikes and loud reactions, saves the before/after window, and rates every highlight in a local clip library.
 - **A library, not a folder** — instant search, favorites, tags, smart collections, timeline views, previews, drag-and-drop import, and local storage in your Pictures folder.
-- **Keep passwords off the cloud** — an AES-256-GCM password keeper with scrypt key derivation, gaming and everyday categories, quick-add presets, a built-in generator, health checks, 5-minute auto-lock, and no recovery backdoor.
+- **Keep passwords off the cloud** — an AES-256-GCM password keeper with scrypt key derivation, gaming and everyday categories, quick-add presets, a built-in generator, health checks, 5-minute auto-lock, optional stay-signed-in on trusted devices, and no recovery backdoor.
 - **Manage files in place** — browse the SnapX library, recordings, Pictures, Videos, Downloads, Desktop, Documents, and any folder you pick; preview, rename, create folders, and move items to the Recycle Bin or Trash without leaving the app.
 - **Batch actions and version history** — multi-select captures to favorite, tag, export, or delete together, and roll any capture back through up to 20 archived versions.
 - **Pin to screen** — float any capture above other apps, drag it anywhere, then copy, save, or close it from the hover toolbar.
@@ -179,7 +180,9 @@ The **Password Keeper** tab is a local password manager built around an encrypte
 
 - Credentials are encrypted with **AES-256-GCM** and a key derived from your master password with **scrypt** (`N=32768`, `r=8`, `p=1`); the salt is generated when the vault is created or its master password is changed, and a fresh initialization vector is used for every save
 - The master password is never stored, logged, or sent anywhere. There is no recovery key, reset email, or vendor backdoor — losing the master password means losing the vault contents
-- The derived key is wiped from memory after **5 minutes idle**, when you lock the vault, when the window closes, or when the app quits
+- The derived key is wiped from memory after **5 minutes idle**, when you lock the vault, when the window closes, or when the app quits — unless **Stay signed in on this device** is enabled
+- **Stay signed in on this device** saves only an unlock key protected by the operating system's secure storage (Windows DPAPI, macOS Keychain, or Linux keyring), never the master password; the vault unlocks automatically on restart and skips idle auto-lock until you lock it or turn the option off
+- Locking the vault or choosing **Forget** in **Vault settings** removes the saved login from the device
 - Search and filter by category or favorites - including a **Gaming** category for PlayStation, Xbox, Steam, and other game accounts - copy usernames, reveal or copy passwords, and open saved websites
 - Click any credential to open its **full page** with the website address, username, password, notes, strength, created date, and last-used date, plus large Copy buttons for each field
 - **Last used** updates automatically whenever you copy a username or password or open the saved website
@@ -285,7 +288,7 @@ SnapX Pro is local-first by default:
 - Captures are stored in `Pictures/SnapX Pro`
 - Recordings are stored in `Videos/SnapX Pro`
 - Gallery metadata, settings, and secrets live in Electron's per-user `userData` folder
-- Password-vault entries live in `userData/vault.json` as an AES-256-GCM envelope; the master password and derived key are never written to disk
+- Password-vault entries live in `userData/vault.json` as an AES-256-GCM envelope; the master password is never written to disk. The derived key stays in memory unless the optional saved login is enabled, in which case an OS-encrypted copy lives separately in `userData/vault-remember.json` and is removed when you lock, forget, or reset the vault
 - File Manager picked folders are kept in memory for the current session only; no folder index is uploaded or persisted
 - No telemetry, no analytics, no background uploads
 - AI only runs when you trigger a tool: OpenAI uses your key, and Local AI sends the image only to the server address you configure
